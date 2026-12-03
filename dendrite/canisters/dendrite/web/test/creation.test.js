@@ -29,6 +29,15 @@ test("creation derivations are deterministic distinct and validate account check
   assert.equal(creationPlanDigest(p),creationPlanDigest(parseCreationPlan(planJson(p),bindings)));
   assert.throws(()=>hexBytes("AB"));assert.throws(()=>stakingSubaccount(C,-1));
 });
+test("workflow funding and staking reject out-of-range account inputs", () => {
+  const shortId = new Uint8Array(31);
+  assert.throws(() => legacyAccount(P, shortId), /32 bytes/);
+  assert.throws(() => validateLegacyAccount(shortId), /checksum/);
+  assert.throws(() => fundingSubaccount(P, bytesHex(shortId)), /creation identifier/);
+  assert.throws(() => fundingSubaccount(P, shortId), /creation identifier/);
+  assert.throws(() => stakingSubaccount(C, 1n << 64n), /creation nonce/);
+  assert.throws(() => principalSubaccount(Principal.fromUint8Array(new Uint8Array(30))), /owner principal length/);
+});
 test("plans bind network policy profile accounts and distinct complete configurations",()=>{
   const raw=planJson(plan());
   for(const mutate of [v=>v.managers.push("11"),v=>v.following[0].followees=["12"],v=>v.lock_seconds="0",v=>v.extra="untrusted",

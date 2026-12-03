@@ -102,6 +102,33 @@ test("changed quotes inside the ceiling replace only proven unsent preparation",
  await f.controller.prepareProvisioning();assert.notEqual(f.controller.prepared.intent.id,first);
  await f.controller.dispatch({setup:true,confirmed:true});assert.equal(f.state.transfers.length,1);
 });
+test("a fresh quote above the reviewed ceiling cannot reserve or transfer ICP", async () => {
+  const f = fixture();
+  await f.controller.review(guidedInput);
+  await f.controller.connect("FundProvisioning");
+  const { funding_budget_e8s } = f.controller.plan;
+  f.state.rate = 40000n;
+  await assert.rejects(() => f.controller.prepareProvisioning(), /approved provisioning ceiling/);
+  assert.equal(f.controller.plan.funding_budget_e8s, funding_budget_e8s);
+  assert.equal(f.controller.receipt.intents.length, 0);
+  assert.equal(f.state.approvalHashes.size, 0);
+  assert.equal(f.state.transfers.length, 0);
+});
+test("a historical 2 ICP and 1.5 ICP receipt resumes on its original exact-budget terms", async () => {
+  const f = fixture();
+  await f.controller.review({ ...input, provisionIcp: "1.5" });
+  const oldAccount = f.controller.fundingAccount();
+  const resumed = fixture(f.state);
+  resumed.state.minimum = 130000000n;
+  await resumed.controller.import(f.controller.export());
+  assert.equal(resumed.controller.receipt.version, 2);
+  assert.deepEqual(resumed.controller.fundingAccount(), oldAccount);
+  assert.equal(resumed.controller.plan.stake_e8s, 200000000n);
+  assert.equal(resumed.controller.plan.funding_budget_e8s, 150000000n);
+  await resumed.controller.connect("FundProvisioning");
+  await resumed.controller.prepareProvisioning();
+  assert.equal(resumed.controller.prepared.args.amount, 149980000n);
+});
 test("reviewing a changed network minimum preserves the original funded account",async()=>{
  const f=fixture();await f.controller.review(guidedInput);
  const id=f.controller.receipt.plan.creation_id,address=f.controller.fundingAccount();
