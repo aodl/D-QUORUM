@@ -24,8 +24,10 @@ export async function authCapabilityJourney({browser,authenticate,reauthenticate
  await owner.page.waitForFunction(()=>!document.body.innerText.includes('Dendrite principal:'));
  await reauthenticatePage(owner.page,owner,'Sign in with Internet Identity');
  await owner.page.evaluate(()=>location.hash='#/create');await owner.page.waitForSelector('[name=creation-profile]');
- await owner.page.select('[name=creation-profile]','RecoverableTest');await owner.page.type('[name=managers]',fixture.managers.join(','));
- if(!await click(owner.page,'Review creation plan'))throw Error('Diagnostic plan review unavailable');await owner.page.waitForFunction(()=>document.querySelector('.creation-workflow')?.getAttribute('aria-busy')==='false');
+ await owner.page.select('[name=creation-profile]','RecoverableTest');
+ await owner.page.waitForFunction(id=>document.querySelector('[name=manager-choice]')?.value===String(id),{},fixture.managers[0]);
+ if(!await click(owner.page,'Continue to cost review'))throw Error('Diagnostic plan review unavailable');
+ await owner.page.waitForFunction(()=>document.querySelector('.creation-workflow')?.getAttribute('aria-busy')==='false');
  const planError=await owner.page.$eval('.creation-workflow',el=>el.querySelector('[role=alert]')?.textContent);if(planError)throw Error('Diagnostic draft plan blocked: '+planError);
  console.error(JSON.stringify({phase:'authentication diagnostic',stage:'draft receipt export and reload'}));
  const receipts=`${directory}/auth-receipts`;await mkdir(receipts,{recursive:true});await owner.context.setDownloadBehavior({policy:'allow',downloadPath:receipts});
@@ -37,7 +39,7 @@ export async function authCapabilityJourney({browser,authenticate,reauthenticate
  await owner.page.reload({waitUntil:'domcontentloaded'});await reauthenticatePage(owner.page,owner,'Sign in with Internet Identity');
  await owner.page.evaluate(()=>location.hash='#/resume');await owner.page.waitForSelector('[name=creation-receipt]');
  await(await owner.page.$('[name=creation-receipt]')).uploadFile(`${receipts}/${receipt}`);
- await owner.page.waitForFunction(()=>document.querySelector('.creation-workflow')?.getAttribute('aria-busy')==='false'&&document.body.innerText.includes('RecoverableTest'));
+ await owner.page.waitForFunction(()=>document.querySelector('.creation-workflow')?.getAttribute('aria-busy')==='false'&&document.body.innerText.includes('Review setup costs'));
  console.error(JSON.stringify({phase:'authentication diagnostic',stage:'second tab and wrong participant'}));
  const second=await owner.context.newPage();await second.goto(origin,{waitUntil:'domcontentloaded'});
  await reauthenticatePage(second,owner,'Sign in with Internet Identity');await second.close();
