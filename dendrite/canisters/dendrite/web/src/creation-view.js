@@ -211,18 +211,22 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
       await act(async()=>{await c.refresh();await driveSetup();})();
     },8000);
   }
-  function guidedWorkflow(){
-    const r=c.receipt,p=c.plan,o=c.observed,test=kind(p.profile)==="RecoverableTest",cost=setupCosts(),[step]=nextSetup();
-    const phase=kind(o.state?.phase);
-    const done=["RecoverableTestReady","Recovering","Recovered"].includes(phase)&&test;
-    const index=done?3:approved||r.intents.length||r.canister_id?2:1;
+  function creationSteps(test,index){
     const steps=element("ol",undefined,"creation-steps");
     (test?["Set up","Review","Create","Ready"]:["Set up","Review","Create","Register","Finalise"]).forEach((name,i)=>{
       const li=element("li",name);
       if(i===index)li.setAttribute("aria-current","step");
       steps.append(li);
     });
-    const box=element("section",undefined,"creation-card"),managerNames=o.preflight?.managers.map(m=>m.scalar.known_neuron_data?.[0]?.name??String(m.id))??p.managers.map(String);
+    return steps;
+  }
+  function guidedWorkflow(){
+    const r=c.receipt,p=c.plan,o=c.observed,test=kind(p.profile)==="RecoverableTest",cost=setupCosts(),[step]=nextSetup();
+    const phase=kind(o.state?.phase);
+    const done=["RecoverableTestReady","Recovering","Recovered"].includes(phase)&&test;
+    const index=done?3:approved||r.intents.length||r.canister_id?2:1;
+    const steps=creationSteps(test,index);
+    const box=element("section",undefined,"creation-card"),managerNames=o.preflight?.managers.map(m=>m.scalar.known_neuron_data?.[0]?.name??String(m.id))??o.managerNames??p.managers.map(String);
     if(done){
       const title=phase==="Recovered"?"Stake returned":phase==="Recovering"?"Stake withdrawal":"Your test Dendrite is ready";
       box.append(element("h2",title),element("p",`Neuron ${r.neuron_id} · Managed by ${managerNames.join(", ")}`));
@@ -421,7 +425,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     root.append(element("h1",resume?"My creations":"Create a Dendrite"));
     if(principal&&c.plan&&c.receipt.plan.owner!==principal){root.append(resumePanel());return;}
     if(!c.plan&&resume){root.append(resumePanel());return;}
-    if(!c.plan&&c.discoverManagers){root.append(guidedForm());return;}
+    if(!c.plan&&c.discoverManagers){root.append(creationSteps(draft.profile==="RecoverableTest",0),guidedForm());return;}
     if(c.receipt?.version===3&&!signedIn()){
       root.append(element("p","Sign in as the creator to open this saved creation."));return;
     }

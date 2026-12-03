@@ -305,6 +305,12 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
       if(creationPlanDigest(s.plan)!==creationPlanDigest(next)||s.controller.toText()!==receipt.canister_id||s.neuron_id[0]?.toString()!==(receipt.neuron_id??undefined))throw Error("The proposed revision is not independently established; retain both reviewed plans.");check();applyCreationRevision(receipt,next);plan=next;observed.state=s;savedDigest=undefined;checkpointCreation(receipt,"Plan",{revision:String(plan.revision),reconciled:true});});},
     async cancelRevision(){return run(async check=>{fullWorkflow();identity();settled();if(!receipt.proposed_plan)throw Error("No plan revision is pending.");await state();check();receipt.proposed_plan=null;savedDigest=undefined;});},
     async refresh(){return run(async check=>{identity();if(!plan)return;
+      if(receipt.version===3&&!observed.preflight&&!observed.managerNames){
+        try{
+          const names=await knownManagerNames(await getNnsActor());
+          observed.managerNames=plan.managers.map(id=>names.get(String(id))??String(id));
+        }catch{observed.managerNames=plan.managers.map(String);}
+      }
       if(receipt.version===3&&!capabilities.has("FundProvisioning")){
         const a=await publicReader();observed.fundingBalance=await a.fundingBalance(account());
         if(!receipt.canister_id&&!confirmed("PayConversion"))observed.quote=await quote({publicOnly:true});

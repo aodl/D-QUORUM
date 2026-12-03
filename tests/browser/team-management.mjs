@@ -211,7 +211,7 @@ async function reauthenticatePage(page,participant,label,{profile,probe=false,ex
  const ticket=await passkeys.begin(page,participant.label,profile??'Governance');let popup,finished=false;
  const opened=p=>{popup=p;};page.on('popup',opened);
  try{
-  await page.waitForFunction(label=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()===label),{timeout:30000},label);
+  await page.waitForFunction(label=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()===label&&!b.disabled),{timeout:30000},label);
   if(!await click(page,label))throw Error('Authentication action missing: '+label);
   for(let i=0;i<180;i++){
    const state=await page.evaluate(({profile,probe})=>{

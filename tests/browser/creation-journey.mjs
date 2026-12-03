@@ -56,39 +56,57 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   await idle();
  }
  if(guided){
+  const actions=[];
+  const prompts=['Sign in with Internet Identity'];
   async function visible(label,keyboard=false){
    const selector=await page.waitForFunction(label=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label&&b.getClientRects().length&&!b.disabled),{timeout:90000},label);
    const button=selector.asElement();
    if(keyboard){await button.focus();await page.keyboard.press('Enter');}else await button.click();
+   actions.push(label);
   }
+  async function authenticateFor(label){await reauthenticate(label);prompts.push(label);}
   async function heading(text){await page.waitForFunction(text=>[...document.querySelectorAll('.creation-card h2')].some(h=>h.textContent===text),{timeout:90000},text);}
+  async function journalSnapshot(){
+   await idle();
+   const json=await page.evaluate(()=>new Promise((resolve,reject)=>{
+    const open=indexedDB.open('dendrite-creation-journal',1);
+    open.onerror=()=>reject(open.error);
+    open.onsuccess=()=>{
+     const db=open.result,tx=db.transaction('receipts','readonly'),rows=tx.objectStore('receipts').getAll();
+     tx.oncomplete=()=>{db.close();if(rows.result.length===1)resolve(rows.result[0].json);else reject(Error('Expected one saved creation'));};
+     tx.onabort=()=>{db.close();reject(tx.error);};
+    };
+   }));
+   return {json,value:JSON.parse(json)};
+  }
+  await page.setViewport({width:1440,height:900});
   await page.evaluate(()=>location.hash='#/create');
   await page.waitForFunction(()=>document.querySelector('[name=manager-choice]')?.value==='11',{timeout:60000});
   await visible('Continue to cost review',true);await heading('Review setup costs');await idle();
   await page.screenshot({path:`${directory}/creation-guided-desktop.png`});
-  const original=await save();
+  const original=await journalSnapshot();
   if(original.value.version!==3||original.value.plan.stake_e8s!=='100000000')throw Error('Guided creation failed to bind the fixture minimum');
   await visible('Approve test setup');await heading('Add funds for setup');
   await page.setViewport({width:390,height:844});
-  await page.screenshot({path:`${directory}/creation-guided-mobile.png`});
+  await page.screenshot({path:`${directory}/creation-guided-mobile.png`,fullPage:true});
   if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('The guided funding screen overflows at 390 pixels');
   await writeEvidence(`${directory}/creation-plan.json`,original.json);
   await waitSignal('creation-funding-ready');
-  await page.reload({waitUntil:'domcontentloaded'});await reauthenticate('Sign in with Internet Identity');
+  await page.reload({waitUntil:'domcontentloaded'});await authenticateFor('Sign in with Internet Identity');
   await page.evaluate(()=>location.hash='#/resume');await visible('Open creation',true);await heading('Review setup costs');
   await visible('Approve test setup');
-  await reauthenticate('Continue with Internet Identity to fund setup');
-  await reauthenticate('Continue with Internet Identity to install the controller');
-  const installed=await save();await writeEvidence(`${directory}/creation-controller-installed.json`,installed.json);
+  await authenticateFor('Continue with Internet Identity to fund setup');
+  await authenticateFor('Continue with Internet Identity to install the controller');
+  const installed=await journalSnapshot();await writeEvidence(`${directory}/creation-controller-installed.json`,installed.json);
   await waitSignal('creation-stake-ready');
-  await reauthenticate('Continue with Internet Identity to configure the neuron');
+  await authenticateFor('Continue with Internet Identity to configure the neuron');
   await heading('Your test Dendrite is ready');await idle();
-  const ready=await save();
+  const ready=await journalSnapshot();
   if(ready.value.plan.creation_id!==original.value.plan.creation_id)throw Error('Reopening changed the original creation ID');
   await writeEvidence(`${directory}/creation-configured.json`,ready.json);
   await page.screenshot({path:`${directory}/creation-guided-ready.png`});
   await waitSignal('browser-complete');
-  await writeEvidence(`${directory}/creation-guided-summary.json`,JSON.stringify({keyboard:true,resumed:true,authenticationPrompts:5,creation:ready.value.plan.creation_id,canister:ready.value.canister_id,neuron:ready.value.neuron_id,deniedOrigins:denied}));
+  await writeEvidence(`${directory}/creation-guided-summary.json`,JSON.stringify({keyboard:true,resumed:true,actions,authenticationPrompts:prompts,creation:ready.value.plan.creation_id,canister:ready.value.canister_id,neuron:ready.value.neuron_id,deniedOrigins:denied}));
   return;
  }
  await page.bringToFront();console.error(JSON.stringify({phase:'creation route and profile'}));await page.evaluate(()=>location.hash='#/create');await page.waitForSelector('[name=creation-profile]');await page.select('[name=creation-profile]',production?'ProductionCandidate':'RecoverableTest');
