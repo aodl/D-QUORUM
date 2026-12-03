@@ -10,6 +10,8 @@ import {hexBytes} from '../../dendrite/canisters/dendrite/web/src/creation-accou
 import {createCreationPlan} from '../../dendrite/canisters/dendrite/web/src/creation-plan.js';
 import {exportCreationReceipt,newCreationReceipt} from '../../dendrite/canisters/dendrite/web/src/creation-receipt.js';
 
+const exactControl=(page,tag,label)=>page.locator(`::-p-xpath(//${tag}[normalize-space(.)=${JSON.stringify(label)}])`).setVisibility('visible');
+
 export async function creationJourney({scenario,browser,authenticate,click,pause,writeEvidence,waitSignal,directory,origin,denied,reauthenticatePage}){
  const production=scenario==='creation-production',guided=scenario==='creation-guided',user=await authenticate(0),participants=[user];
  if(production)for(let index=1;index<5;index++)participants.push(await authenticate(index));
@@ -18,15 +20,29 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
  await writeEvidence(`${directory}/creation-principal.json`,JSON.stringify({principal:user.principal,participants:participants.map(p=>p.principal)}));
  const fixture=await waitSignal('creation-provisioned');
  const receipts=`${directory}/receipts`;await mkdir(receipts,{recursive:true});await user.context.setDownloadBehavior({policy:'allow',downloadPath:receipts});
- async function press(label){console.error(JSON.stringify({phase:'creation action',label}));await page.bringToFront();const all=await page.$$('button');for(const b of all)if((await b.evaluate(el=>el.textContent)).trim()===label){await b.evaluate(el=>{for(let d=el.parentElement;d;d=d.parentElement)if(d.tagName==='DETAILS'&&!d.open)d.querySelector('summary')?.click();});await b.click();return;}throw Error(`Missing creation action: ${label}`);}
+ async function press(label){
+  console.error(JSON.stringify({phase:'creation action',label}));
+  await page.bringToFront();
+  await page.waitForFunction(label=>{
+   const button=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label);
+   if(!button)return false;
+   // The historical and production lanes deliberately use technical reviews.
+   for(let section=button.parentElement;section;section=section.parentElement){
+    if(section.tagName==='DETAILS'&&!section.open)section.querySelector('summary')?.click();
+   }
+   return button.getClientRects().length>0;
+  },{},label);
+  // Journal readback can replace the controls during the transition to My
+  // creations. The locator resolves the current visible button at click time.
+  await exactControl(page,'button',label).click();
+ }
  async function openDisclosure(label){
   await page.waitForFunction(()=>{
    const root=document.querySelector('.creation-workflow');
    return root?.querySelector('h1')?.textContent==='My creations'&&!root.textContent.includes('Looking for saved creations');
   });
-  const summary=await page.waitForFunction(label=>[...document.querySelectorAll('summary')].find(s=>s.textContent===label&&s.getClientRects().length),{},label);
-  const button=summary.asElement();
-  if(!await button.evaluate(s=>s.parentElement.open))await button.click();
+  const open=await page.$$eval('summary',(summaries,label)=>summaries.some(summary=>summary.textContent===label&&summary.parentElement.open),label);
+  if(!open)await exactControl(page,'summary',label).click();
  }
  async function idle(){await page.bringToFront();try{await page.waitForFunction(()=>document.querySelector('.creation-workflow')?.getAttribute('aria-busy')==='false',{timeout:90000});}catch(error){console.error(JSON.stringify({phase:'creation idle timeout',workflows:await page.$$eval('.creation-workflow',roots=>roots.map(root=>({busy:root.getAttribute('aria-busy'),tag:root.tagName,classes:root.className,buttons:Array.from(root.querySelectorAll('button'),b=>({label:b.textContent,disabled:b.disabled}))})))}));throw error;}const error=await page.$eval('.creation-workflow',root=>root.querySelector('[role=alert]')?.textContent??root.querySelector('.transaction-review .error')?.textContent);if(error){try{const checkpoint=await save();await writeEvidence(`${directory}/creation-failure-receipt.json`,checkpoint.json);}catch(saveError){console.error(JSON.stringify({phase:"failure receipt unavailable",error:String(saveError)}));}throw Error(`Creation UI blocked: ${error}`);}}
  async function fill(name,value){console.error(JSON.stringify({phase:'creation field',name}));await page.bringToFront();await page.$eval(`[name="${name}"]`,el=>{el.value='';});await page.type(`[name="${name}"]`,value);}
