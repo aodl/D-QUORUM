@@ -1008,6 +1008,7 @@ fn recoverable_creation(external_disbursement_error: bool, historical: bool) {
     use sha2::{Digest, Sha256};
     let pic = real_pic();
     let owner = user(41);
+    let contributor = user(42);
     let at = now(&pic);
     let mut manager = seed(11, owner, at);
     manager.known_neuron_data = Some(known(11));
@@ -1016,13 +1017,22 @@ fn recoverable_creation(external_disbursement_error: bool, historical: bool) {
     install_real(
         &pic,
         vec![manager, permission_probe],
-        vec![(
-            l::Account {
-                owner,
-                subaccount: None,
-            },
-            1_000_000_000,
-        )],
+        vec![
+            (
+                l::Account {
+                    owner,
+                    subaccount: None,
+                },
+                1_000_000_000,
+            ),
+            (
+                l::Account {
+                    owner: contributor,
+                    subaccount: None,
+                },
+                10_000_000,
+            ),
+        ],
         artifact("governance-canister"),
         artifact("ledger-canister"),
     );
@@ -1106,6 +1116,11 @@ fn recoverable_creation(external_disbursement_error: bool, historical: bool) {
     let sub = bootstrap_model::staking_subaccount(c, plan.nonce);
     assert_eq!(sub, l::staking_subaccount(c, plan.nonce));
     let wrong_sub = l::staking_subaccount(c, plan.nonce + 1);
+    let underpaid = if historical {
+        "underpayment"
+    } else {
+        "below the required minimum; no claim dispatched"
+    };
     transfer(
         &pic,
         owner,
@@ -1113,13 +1128,13 @@ fn recoverable_creation(external_disbursement_error: bool, historical: bool) {
             owner: GOVERNANCE,
             subaccount: Some(wrong_sub.clone()),
         },
-        99_000_000,
+        plan.stake_e8s,
         None,
     );
     assert!(
         advance(&pic, c, owner, Step::Claim)
             .unwrap_err()
-            .contains("underpayment"),
+            .contains(underpaid),
         "a real deposit at another nonce must not fund or authorise this creation"
     );
     transfer(
@@ -1135,7 +1150,7 @@ fn recoverable_creation(external_disbursement_error: bool, historical: bool) {
     assert!(
         advance(&pic, c, owner, Step::Claim)
             .unwrap_err()
-            .contains("underpayment")
+            .contains(underpaid)
     );
     transfer(
         &pic,
@@ -1247,6 +1262,37 @@ fn recoverable_creation(external_disbursement_error: bool, historical: bool) {
     assert_eq!(actual.full_neurons[0].visibility, Some(2));
     assert!(actual.full_neurons[0].hot_keys.is_empty());
     assert_eq!(actual.full_neurons[0].followees, vec![fs(1, &[11])]);
+    let contribution_block = if historical || external_disbursement_error {
+        None
+    } else {
+        let block = transfer(
+            &pic,
+            contributor,
+            l::Account {
+                owner: GOVERNANCE,
+                subaccount: Some(sub.clone()),
+            },
+            1_000_000,
+            None,
+        );
+        let refreshed = advance(&pic, c, owner, Step::Claim).unwrap();
+        assert_eq!(refreshed.neuron_id, Some(t));
+        assert_eq!(refreshed.phase, Phase::RecoverableTestReady);
+        let observed: g::ListNeuronsResponse =
+            update(&pic, GOVERNANCE, c, "list_neurons", request());
+        assert_eq!(observed.full_neurons.len(), 1);
+        assert_eq!(observed.full_neurons[0].controller, Some(c));
+        assert_eq!(
+            observed.full_neurons[0].cached_neuron_stake_e8s,
+            201_000_000
+        );
+        Some(block)
+    };
+    let returned_e8s = if contribution_block.is_some() {
+        200_990_000
+    } else {
+        199_990_000
+    };
     // A genuine Governance management proposal can operate the new target even
     // while C remains provisional. The full browser gate must exercise its UI.
     let intent_id = vec![77u8; 32];
@@ -1324,7 +1370,7 @@ fn recoverable_creation(external_disbursement_error: bool, historical: bool) {
             c,
             owner,
             Step::Disburse {
-                expected_amount_e8s: 199_990_000,
+                expected_amount_e8s: returned_e8s,
                 expected_fee_e8s: 10_000
             }
         )
@@ -1424,7 +1470,7 @@ fn recoverable_creation(external_disbursement_error: bool, historical: bool) {
         c,
         owner,
         Step::Disburse {
-            expected_amount_e8s: 199_990_000,
+            expected_amount_e8s: returned_e8s,
             expected_fee_e8s: 10_000,
         },
         &bytes,
@@ -1440,7 +1486,7 @@ fn recoverable_creation(external_disbursement_error: bool, historical: bool) {
         },
     );
     assert!(
-        matches!(&h.blocks[0].transaction.operation,Some(l::Operation::Transfer {from,to,amount,..}) if *from==l::account_id(GOVERNANCE,Some(&sub)) && *to==plan.return_account && amount.e8s==199_990_000)
+        matches!(&h.blocks[0].transaction.operation,Some(l::Operation::Transfer {from,to,amount,..}) if *from==l::account_id(GOVERNANCE,Some(&sub)) && *to==plan.return_account && amount.e8s==returned_e8s)
     );
     for _ in 0..40 {
         transfer(
@@ -1540,7 +1586,7 @@ fn recoverable_creation(external_disbursement_error: bool, historical: bool) {
     );
     assert_eq!(
         wrong_balance,
-        Nat::from(99_000_000u64),
+        Nat::from(plan.stake_e8s),
         "the wrong external destination is explicitly accounted for; it is outside this plan's recovery authority"
     );
     let unrelated: g::ListNeuronsResponse = update(
@@ -1570,12 +1616,13 @@ fn recoverable_creation(external_disbursement_error: bool, historical: bool) {
         "bootstrap_sha256":hex::encode(Sha256::digest(&bytes)),"return_account":hex::encode(&plan.return_account),
         "staking_subaccount":hex::encode(&sub),"disbursement_block":recovered.disbursement_block.unwrap().to_string(),
         "archive":archive.to_text(),"archive_module_sha256":archive_pin["sha256"],"archive_raw_wasm_sha256":archive_pin["wasm_sha256"],
-        "returned_e8s":"199990000","fee_e8s":"10000","reconciliation_paid_again":false,
+        "returned_e8s":returned_e8s.to_string(),"fee_e8s":"10000","reconciliation_paid_again":false,
+        "post_claim_contribution_block":contribution_block,
         "wrong_nonce_unclaimed_e8s":wrong_balance.to_string(),"recoverable_controllers":[owner.to_text()],
         "claim_following_disbursement_callbacks_reconciled_across_same_code_upgrades":true
     })).unwrap()).unwrap();
     println!(
-        "real one-manager creation T={t}, C={c}, wrong-nonce funding refusal, repeated claim, upgrade, manager execution and ledger return verified; unrelated 99000000 e8s remains at its independently observed wrong external account, outside the plan; creation remains recoverable and not Standard-compliant"
+        "real one-manager creation T={t}, C={c}, wrong-nonce funding refusal, repeated claim, upgrade, manager execution and ledger return of {returned_e8s} e8s verified; unrelated {wrong_balance} e8s remains at its independently observed wrong external account, outside the plan"
     );
 }
 
