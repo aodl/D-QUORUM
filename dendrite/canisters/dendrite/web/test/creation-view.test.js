@@ -70,6 +70,19 @@ test("ordinary setup preselects only one eligible manager when discovery complet
   }finally{f.close();}
  }
 });
+test("an independent manager keeps the entered neuron ID through a rerender",async()=>{
+ const votes=[];
+ const f=mount({planless:true,teamVote:{imported:true,prepare:async id=>votes.push(id)}});
+ try{
+  const manager=find(f.root,"creation-team-manager");
+  manager.value="9007199254740993";
+  await manager.emit("input");
+  f.view.render(f.root);
+  assert.equal(find(f.root,"creation-team-manager").value,"9007199254740993");
+  await button(f.root,"Review exact creation Yes vote").click();
+  assert.deepEqual(votes,[9007199254740993n]);
+ }finally{f.close();}
+});
 test("old receipt and absent code cannot expose a reinstall action",()=>{
  const f=mount();try{f.c.observed={system:{controllers:[owner]},management:{version:3n}};f.view.render(f.root);assert.match(f.root.textContent,/provenance required/);assert.ok(!labels(f.root).some(s=>/Install/.test(s)));
   f.c.receipt.neuron_id=null;f.c.observed.management.version=0n;f.view.render(f.root);assert.ok(button(f.root,"Install the pinned bootstrap (install only)"));

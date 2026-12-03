@@ -5,6 +5,7 @@ import {formatE8s} from "./transaction.js";
 import {planJson} from "./creation-plan.js";
 import {TOPIC_LABELS} from "./compliance-view.js";
 import {conversionCost} from "./creation-cost.js";
+import {parseNeuronId} from "./ids.js";
 
 const kind=value=>Object.keys(value??{})[0];
 const field=(label,name,value="",type="text")=>{const wrap=element("label",label),input=document.createElement("input");input.name=name;input.type=type;if(type==="checkbox")input.checked=value===true;else input.value=value;wrap.append(input);return {wrap,input};};
@@ -15,7 +16,7 @@ const ids=text=>text.split(",").map(s=>s.trim()).filter(Boolean);
 
 export function createCreationView({controller,copyText=()=>{},signedIn=()=>false,route=()=>"create",isCurrent=()=>true,owner=()=>undefined}){
   let root,error,copied,proofInput="",typedC="",typedT="",riskConfirmed=false,confirmationStage,editing=false;
-  let discovery,catalogue,managerId="",idFallback=false,savedCreations,lookupFor,approved=false,working=false,progress,poll;
+  let discovery,catalogue,managerId="",teamManagerId="",idFallback=false,savedCreations,lookupFor,approved=false,working=false,progress,poll;
   let productionManagers=[],productionTopics=[],productionDelegates={};
   const openDetails=new Set();
   const draft={profile:"RecoverableTest",managers:"",stakeIcp:"2",provisionIcp:"1",provisionCycles:"2000000000000",committedTopics:"4",delegates:"",defaultNeuronId:"18422777432977120264",name:"",description:"",links:"",returnAccount:""};
@@ -33,7 +34,11 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     file.setAttribute("aria-label","Import creator receipt for a manager vote");
     file.addEventListener("change",act(async()=>{if(!file.files?.length)return;if(file.files[0].size>524288)throw Error("Receipt exceeds its size bound.");await c.teamVote.import(await file.files[0].text());}));
     box.append(element("p","Use your own II identity and manager authority. The creator receipt proves an exact provisional creation proposal; it grants no owner authority. Individual ballots remain caller-filtered. Execution proves the recorded electorate reached quorum, not uninterrupted historical membership."),file);
-    if(c.teamVote.imported){const manager=field("Your existing manager neuron ID","creation-team-manager");box.append(manager.wrap,button("Review exact creation Yes vote",()=>c.teamVote.prepare(manager.input.value)));}
+    if(c.teamVote.imported){
+      const manager=field("Your existing manager neuron ID","creation-team-manager",teamManagerId);
+      manager.input.addEventListener("input",()=>{teamManagerId=manager.input.value;});
+      box.append(element("p","Proposal file loaded.","status"),manager.wrap,button("Review exact creation Yes vote",()=>c.teamVote.prepare(parseNeuronId(teamManagerId))));
+    }
     const pending=c.teamVote.prepared;if(pending){const approve=field(" I reviewed this exact manager Yes vote","creation-team-consent",false,"checkbox");box.append(element("p",`Principal ${pending.principal}; manager ${pending.manager}; proposal ${pending.id}; target ${pending.target}.`),details("Exact vote request",element("pre",exactValue(pending.request))),approve.wrap,button("Sign exact manager creation vote",()=>c.teamVote.submit({confirmed:approve.input.checked})));}
     return box;
   }
@@ -412,7 +417,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
   }
   function renderContent(container){if(!container)return;root=container;root.replaceChildren();root.className="creation-workflow";root.setAttribute("aria-busy",String(c.busy));
     const resume=route()==="resume",principal=owner(),current=principal??signedIn();
-    if(lookupFor!==current){lookupFor=current;discovery=undefined;catalogue=undefined;savedCreations=undefined;managerId="";approved=false;}
+    if(lookupFor!==current){lookupFor=current;discovery=undefined;catalogue=undefined;savedCreations=undefined;managerId="";teamManagerId="";approved=false;}
     if(signedIn()&&resume&&savedCreations===undefined&&c.savedCreations){
       savedCreations=null;
       void c.savedCreations().then(rows=>{if(lookupFor===current){savedCreations=rows;if(isCurrent())render(root);}},()=>{if(lookupFor===current){savedCreations=[];error="Saved creations are unavailable. You can import a recovery file.";if(isCurrent())render(root);}});
