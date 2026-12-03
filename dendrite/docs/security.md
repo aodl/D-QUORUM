@@ -158,20 +158,13 @@ lockfile fixes and brace-expansion 5.0.12 remove the other high findings. Runtim
 7.1.0/core 5.4.0 are unchanged. Raw before/after full-development scans remain evidence;
 zero production-only findings do not stand in for this review.
 
-Two moderate advisories remain present in the development lockfile:
-GHSA-3g3m-2fjr-6pw4 (glob 10.5.0 cancellation traversal) and
-GHSA-g3hv-75wg-m249 (minimatch 9.0.9 pattern amplification). Their only logical path is
-CycloneDX npm → optional libxmljs2 → node-gyp → make-fetch-happen → cacache → glob →
-minimatch. They are native XML binding build dependencies, not the JSON SBOM serializer
-or JSON validator. Installation and execution use --ignore-scripts; SBOM output is
-explicitly JSON and retains schema validation. check-tooling-audit.py rejects any new
-advisory or changed path/version and requires JSON generation to succeed while loading
-these exact modules throws. A positive control must also demonstrate the trap rejects
-an actual glob load. This is a specific non-executable-path applicability exclusion,
-not a severity change, a general ignore, or a claim the packages are fixed. Raw npm and
-OSV findings are retained. The two OSV exclusions expire 2026-12-04 and require renewed
-review if the tool/path/configuration changes. The four previously reviewed Rust
-maintenance notices retain their individual reasons and the same next-review date.
+CycloneDX npm 7 removes the optional native XML build chain that contained the
+previously reviewed glob and minimatch advisories. The JS tooling pins also
+update the fixture archive and browser transport dependencies. The security
+command records the full npm audit and requires it to pass, and separately runs
+the production-only npm audit. SBOM execution uses JSON and ignores installation
+scripts. The four Rust maintenance notices retain their individual reasons and
+next-review date.
 
 Creation recovery separates authentic historical transitions from fresh current
 power. Historical certificate verification still checks the BLS signature, subnet

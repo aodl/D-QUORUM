@@ -285,19 +285,22 @@ fn local_frontend(
         fs::write(target, content).unwrap();
     }
     if historical_bootstrap {
-        for file in ["package.json", "package-lock.json"] {
-            assert_eq!(
-                fs::read(source.join(file)).unwrap(),
-                fs::read(root().join("dendrite").join(file)).unwrap(),
-                "historical frontend requires its exact reviewed npm dependency lock"
-            );
-        }
+        // Build the historical application with its own immutable lockfile.
+        assert!(
+            Command::new("npm")
+                .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+                .current_dir(&source)
+                .status()
+                .unwrap()
+                .success()
+        );
+    } else {
+        std::os::unix::fs::symlink(
+            root().join("dendrite/node_modules"),
+            source.join("node_modules"),
+        )
+        .unwrap();
     }
-    std::os::unix::fs::symlink(
-        root().join("dendrite/node_modules"),
-        source.join("node_modules"),
-    )
-    .unwrap();
     if tamper_http {
         let assets = source.join("canisters/dendrite/src/assets.rs");
         let original = fs::read_to_string(&assets).unwrap();
