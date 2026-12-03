@@ -35,7 +35,7 @@ const listRequest=id=>({neuron_ids:[id],include_neurons_readable_by_caller:false
 
 export function createCreationController({bindings,getSession,getNnsActor,getService,onChange=()=>{},transport={},journal}){
   let plan,receipt,observed={},prepared,savedDigest,epoch=0,busy=false,active=true,recoveryOnly=false;
-  let journalRevision,journalError,reader,backupDispatch=false;
+  let journalRevision,journalError,reader,backupDispatch=false,backupController;
   const capabilities=new Map();
   const currentManifest=typeof __DENDRITE_BOOTSTRAP_MANIFEST__!=="undefined"?__DENDRITE_BOOTSTRAP_MANIFEST__:globalThis.__DENDRITE_BOOTSTRAP_MANIFEST__;
   let manifest=currentManifest;
@@ -55,14 +55,14 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
   const boundModule=()=>hexBytes(receipt?.bootstrap_upgrade?.state==="Confirmed"?receipt.bootstrap_upgrade.to_sha256:bytesHex(plan.bootstrap_sha256));
   const fullWorkflow=()=>{if(recoveryOnly)throw Error("Recovery-only resume cannot provision, edit, configure, register or finalise a creation. Original historical provenance is still required for those actions.");};
   const guard=(ignore,options)=>{identity();if(!options?.recovery)fullWorkflow();if(receipt?.bootstrap_upgrade&&receipt.bootstrap_upgrade.state!=="Confirmed")throw Error("Reconcile the exact approved historical module migration before another write.");settled(ignore,options);if(!plan)throw Error("Review a creation plan first.");if(receipt.proposed_plan)throw Error("Reconcile or cancel the reviewed plan revision before another write.");if(creationPlanDigest(plan)!==receipt.plan_digest)throw Error("The reviewed plan changed. No write is authorised.");};
-  async function persist(required=false){
+  async function persist(required=false,backedUp=false){
     if(!journal||!receipt)return;
     try{
       journalRevision=await journal.save(receipt.plan.owner,receipt.plan.creation_id,exportCreationReceipt(receipt),journalRevision,recoveryOnly);
       journalError=undefined;
     }catch(error){
       journalError=error;
-      if(error.staleJournal||required&&!backupDispatch)throw Error(error.staleJournal?error.message:"Browser storage is unavailable. Download the recovery file before continuing.");
+      if(error.staleJournal||required&&!backupDispatch&&!backedUp)throw Error(error.staleJournal?error.message:"Browser storage is unavailable. Download the recovery file before continuing.");
     }
   }
   async function run(operation,options){ensureActive();if(busy)throw Error("Another creation operation is in progress.");busy=true;const generation=epoch;notify();
@@ -83,6 +83,11 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
     const gross=(plan.funding_budget_e8s-2n*plan.icp_fee_e8s)*rate.data.xdr_permyriad_per_icp;return {...price,estimatedGrossCycles:gross,estimatedDepositCredit:gross-cyclesFee,estimatedRemainingCycles:gross-3n*cyclesFee-plan.provision_cycles};}
   const account=()=>({owner:plan.owner,subaccount:[fundingSubaccount(plan.owner,plan.creation_id)]});
   const confirmed=kind=>receipt.intents.find(i=>i.kind===kind&&i.state==="Confirmed");
+  function requoteUnsent(request){
+    settleCreationIntent(receipt,request.intent.id,"Rejected");
+    prepared=undefined;
+    return {requote:true};
+  }
   async function knownManagerNames(actor){
     const catalogue=(await actor.list_known_neurons()).known_neurons;
     if(!Array.isArray(catalogue)||catalogue.length>5000)throw Error("The known neuron list is unavailable.");
@@ -294,10 +299,10 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
       if(!stored&&existing&&existing.json!==json)throw Error("This creation already has a local journal. Open it from My creations.");
       if(limited){if(!approved||!imported.receipt.canister_id||!imported.receipt.neuron_id||imported.receipt.proposed_plan)throw Error("Explicitly approve recovery-only resume of an existing claimed neuron and its installed controller, with no pending plan revision.");const system=await readSystem(Principal.fromText(imported.receipt.canister_id));if(!sole(system,imported.plan.owner)||!system.moduleHash||!same(system.moduleHash,hexBytes(upgrade?.state==="Confirmed"?upgrade.to_sha256:bytesHex(imported.plan.bootstrap_sha256))))throw Error("Recovery-only resume requires fresh certified approved code and exactly [P]; absent or unknown code cannot use this path.");}
       else if(imported.receipt.canister_id)await verifyCreationProvenanceFor(imported.receipt,imported.plan);
-      check();await discardCapabilities();check();manifest=selectedArtifact;plan=imported.plan;receipt=imported.receipt;journalRevision=existing?.revision;recoveryOnly=limited;observed={recoveryOnly:limited};prepared=undefined;savedDigest=undefined;},{bound:false});},
-    export(){if(!receipt)throw Error("No creation receipt yet.");const json=exportCreationReceipt(receipt);savedDigest=receiptContentDigest(receipt);return json;},
+      check();await discardCapabilities();check();manifest=selectedArtifact;plan=imported.plan;receipt=imported.receipt;journalRevision=existing?.revision;recoveryOnly=limited;observed={recoveryOnly:limited};prepared=undefined;savedDigest=undefined;backupController=undefined;},{bound:false});},
+    export(){if(!receipt)throw Error("No creation receipt yet.");const json=exportCreationReceipt(receipt);savedDigest=receiptContentDigest(receipt);backupController=receipt.canister_id;return json;},
     async newPlan({confirmed:approved=false}={}){return run(async check=>{identity();settled();if(!approved||!receipt||savedDigest!==receiptContentDigest(receipt))throw Error("Save this creation's current recovery receipt and explicitly confirm preserving its canister, funds and authority before starting another plan.");
-      for(const capability of capabilities.values())await capability.auth.signOut();check();capabilities.clear();plan=undefined;receipt=undefined;prepared=undefined;savedDigest=undefined;recoveryOnly=false;journalRevision=undefined;manifest=currentManifest;observed={};});},
+      for(const capability of capabilities.values())await capability.auth.signOut();check();capabilities.clear();plan=undefined;receipt=undefined;prepared=undefined;savedDigest=undefined;backupController=undefined;recoveryOnly=false;journalRevision=undefined;manifest=currentManifest;observed={};});},
     async reviewRevision(input){return run(async check=>{guard();await state();const next=createCreationRevision(plan,input,bindings,manifest);if(receipt.neuron_id&&next.managers.includes(BigInt(receipt.neuron_id)))throw Error("The target cannot manage itself.");await preflight(next);check();receipt.proposed_plan=planJson(next);savedDigest=undefined;});},
     async commitRevision({confirmed:approved=false}={}){return run(async check=>{fullWorkflow();identity();settled();if(!approved||!receipt.proposed_plan||savedDigest!==receiptContentDigest(receipt))throw Error("Save and explicitly approve the exact proposed plan revision first.");const next=parseCreationPlan(receipt.proposed_plan,bindings);await state();await preflight(next);check();
       const s=unwrap(await actorFor("CallBootstrap").bootstrap.replace_plan(plan.revision,next));if(creationPlanDigest(s.plan)!==creationPlanDigest(next)||s.controller.toText()!==receipt.canister_id||s.neuron_id[0]?.toString()!==(receipt.neuron_id??undefined))throw Error("Replacement readback does not match the exact reviewed creation.");check();applyCreationRevision(receipt,next);plan=next;observed.state=s;prepared=undefined;savedDigest=undefined;checkpointCreation(receipt,"Plan",{revision:String(plan.revision),digest:receipt.plan_digest});});},
@@ -360,18 +365,24 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
         if(guided&&request.intent.kind==="PayConversion"){
           const cost=conversionCost(plan.provision_cycles,current,BigInt(request.intent.reviewed_prior_dispatch_fees));
           if(cost.amount!==request.args.amount||cost.cumulative>plan.funding_budget_e8s||current.fee!==request.args.fee[0]){
-            settleCreationIntent(receipt,request.intent.id,"Rejected");prepared=undefined;observed.quote=current;
-            return {requote:true};
+            observed.quote=current;
+            return requoteUnsent(request);
           }
         }else if(current.rate.xdr_permyriad_per_icp!==request.reviewedQuote.rate||current.cyclesFee!==request.reviewedQuote.cyclesFee)throw Error("Conversion rate or cycles fee changed after review. No dispatch occurred; cancel the unsent review and review the original route again.");
       }
-      if(request.intent.kind==="CreateCanister"&&await actorFor("FundProvisioning").cycles.icrc1_fee()!==BigInt(request.intent.reviewed_cycles_fee))throw Error("Cycles creation fee changed after review. No dispatch occurred.");
-      check();if(["PayConversion","PayStake","ReturnIcp"].includes(request.intent.kind)){const fee=await actorFor("FundProvisioning").ledger.icrc1_fee();if(fee!==(request.intent.kind==="ReturnIcp"?request.args.fee.e8s:request.args.fee[0]))throw Error("Ledger fee changed. No dispatch occurred; retain the intent until explicitly cancelled before dispatch.");}
+      if(request.intent.kind==="CreateCanister"&&await actorFor("FundProvisioning").cycles.icrc1_fee()!==BigInt(request.intent.reviewed_cycles_fee)){
+        if(guided){check();return requoteUnsent(request);}
+        throw Error("Cycles creation fee changed after review. No dispatch occurred.");
+      }
+      check();if(["PayConversion","PayStake","ReturnIcp"].includes(request.intent.kind)){const fee=await actorFor("FundProvisioning").ledger.icrc1_fee();if(fee!==(request.intent.kind==="ReturnIcp"?request.args.fee.e8s:request.args.fee[0])){
+        if(guided){check();return requoteUnsent(request);}
+        throw Error("Ledger fee changed. No dispatch occurred; retain the intent until explicitly cancelled before dispatch.");
+      }}
       if(guided&&request.intent.kind==="PayStake"){
         const ledger=actorFor("FundProvisioning").ledger,balance=await ledger.icrc1_balance_of(request.args.to);
         if(balance+request.args.amount!==plan.stake_e8s){
-          settleCreationIntent(receipt,request.intent.id,"Rejected");prepared=undefined;observed.stakeBalance=balance;
-          return {requote:true};
+          check();observed.stakeBalance=balance;
+          return requoteUnsent(request);
         }
       }
       check();if(bytesHex(IDL.encode([request.type],[request.args]))!==request.intent.argument)throw Error("Exact reviewed arguments changed before dispatch. No write was sent.");
@@ -389,7 +400,7 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
     discardPrepared(){identity();if(!prepared||prepared.intent.state!=="Prepared")throw Error("Only a request proven unsent in this browser can be cancelled locally.");settleCreationIntent(receipt,prepared.intent.id,"Rejected");prepared=undefined;notify();},
     async install(){return run(async check=>{guard();if(receipt.neuron_id||receipt.sealed_witness||receipt.checkpoints.some(c=>["Installed","CodeRemoved","Finalised"].includes(c.kind)))throw Error("This creation has already been installed or funded. Resume from current on-chain evidence; never reinstall removed code.");await preflight();await verifyCreationProvenance();await verifyC({empty:true});
       const management=actorFor("ManageBootstrap").management,initial=await management.canister_status({canister_id:ownCanister()});if(initial.version!==0n||initial.module_hash.length)throw Error("The empty canister is not an untouched, never-installed creation (version 0). An old receipt cannot authorise installation after code removal.");check();const response=await fetch(manifest.wasm_path,{credentials:"omit",cache:"no-store"});if(!response.ok)throw Error("Certified bootstrap asset is unavailable.");const wasm=new Uint8Array(await response.arrayBuffer());if(sha256Hex(wasm)!==bytesHex(boundModule())||wasm.length!==manifest.bytes)throw Error("Bootstrap asset checksum/size mismatch.");check();
-      await persist(true);check();await actorFor("ManageBootstrap").management.install_code({canister_id:ownCanister(),mode:{install:null},wasm_module:wasm,arg:encodeBootstrapPlan(plan),sender_canister_version:[]});check();const installedSystem=await verifyC({installed:true});check();observed.system=installedSystem;checkpointCreation(receipt,"Installed",{module:manifest.sha256});});},
+      await persist(true,backupController===receipt.canister_id);check();await actorFor("ManageBootstrap").management.install_code({canister_id:ownCanister(),mode:{install:null},wasm_module:wasm,arg:encodeBootstrapPlan(plan),sender_canister_version:[]});check();const installedSystem=await verifyC({installed:true});check();observed.system=installedSystem;checkpointCreation(receipt,"Installed",{module:manifest.sha256});});},
     async prepareStakePayment(){return run(async check=>{guard();await verifyC({installed:true});const s=await state();if(variant(s.phase)!=="AwaitingStake"||s.neuron_id.length||confirmed("PayStake"))throw Error("An existing neuron or stake payment is already bound; no full replacement payment is permitted.");await preflight();const a=actorFor("FundProvisioning"),fee=await a.ledger.icrc1_fee(),sub=stakingSubaccount(ownCanister(),plan.nonce);
       const existing=await a.ledger.icrc1_balance_of({owner:governance,subaccount:[sub]});
       const capped=receipt.version===3,amount=plan.stake_e8s-(capped?existing:0n);
@@ -409,8 +420,9 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
         const block=result.disbursement_block[0];if(variant(result.phase)!=="Recovered"||block===undefined)throw Error("Disbursement is unresolved; never resend it.");const b=await readLedgerBlock(block),op=b.transaction.operation[0]?.Transfer;
         if(!op||!same(op.from,legacyAccount(governance,stakingSubaccount(ownCanister(),plan.nonce)))||!same(op.to,plan.return_account)||op.amount.e8s!==amount||op.fee.e8s!==economics.transaction_fee_e8s)throw Error("Return amount/fee differs from the exact review; retain the original ledger block and investigate.");observed.state=result;checkpointCreation(receipt,"Recovery",{block:String(block),amount:String(amount)});return {block_id:String(block)};},`Disburse only dissolved neuron T=${receipt.neuron_id}, Governance staking account ${bytesHex(legacyAccount(governance,stakingSubaccount(ownCanister(),plan.nonce)))} to fixed ${bytesHex(plan.return_account)}. Reviewed return ${amount} e8s, Governance fee ${economics.transaction_fee_e8s} e8s. This returns no provisioning costs.`);});},
     async advance(step,{confirmed:approved=false}={}){return run(async check=>{guard(undefined,{recovery:variant(step)==="StartDissolving"});if(recoveryOnly)await state();if(variant(step)==="Disburse")throw Error("Prepare, export and confirm the exact disbursement recovery intent first.");if(["CommitLock","StartDissolving"].includes(variant(step))&&!approved)throw Error("This lock/recovery action needs separate explicit consent.");await verifyC({installed:true});if(!["StartDissolving","ReconcileDisbursement"].includes(variant(step))&&!(variant(step)==="Claim"&&receipt.version===3&&receipt.neuron_id))await preflight();check();
-      await persist(true);check();
-      const s=unwrap(await actorFor("CallBootstrap").bootstrap.advance({revision:plan.revision,step}));bindState(s);await persist(true);check();
+      const backedUp=backupController===receipt.canister_id;
+      await persist(true,backedUp);check();
+      const s=unwrap(await actorFor("CallBootstrap").bootstrap.advance({revision:plan.revision,step}));bindState(s);await persist(true,backedUp);check();
       if(s.neuron_id.length&&s.public_visibility_confirmed)observed.target=await target();
       checkpointCreation(receipt,variant(step)==="Claim"?"Claimed":variant(step)==="Seal"?"Sealed":variant(step)==="Disburse"?"Recovery":"Configured",{sequence:String(s.sequence),phase:variant(s.phase)});return s;});},
     async prepareNnsProposal(kind,proposerId){return run(async check=>{guard();if(!["Registration","Rehearsal"].includes(kind))throw Error("Unsupported creation proposal.");await preflight();const s=await state(),t=await target(),actor=await getNnsActor(),manager=BigInt(proposerId);

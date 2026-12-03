@@ -290,6 +290,9 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     }else if(step==="Dispatch"&&c.journalError&&!c.journalError.staleJournal){
       box.append(element("h2","Back up your creation"),element("p","Browser storage is unavailable. Download the recovery file before signing this request."),
         primary("Download recovery file and continue",async()=>{await checkpointBackup();await c.dispatch({setup:true,saved:true,confirmed:true});await c.refresh();await driveSetup();}));
+    }else if(error&&c.journalError&&!c.journalError.staleJournal&&["Install","Claim","Configure"].includes(step)){
+      box.append(element("h2","Back up your controller"),
+        primary("Download recovery file and continue",()=>{checkpointBackup();approved=true;return driveSetup();}));
     }else{
       const scopes={FundProvisioning:"Continue with Internet Identity to fund setup",ManageBootstrap:"Continue with Internet Identity to install the controller",CallBootstrap:"Continue with Internet Identity to configure the neuron"};
       box.append(element("h2",working?"Creating your Dendrite":"Continue creation"));
