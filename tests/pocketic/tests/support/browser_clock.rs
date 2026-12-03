@@ -27,7 +27,8 @@ impl ClockServer {
             hex::encode(Sha256::digest(fs::read(&binary).unwrap())),
             "29472ea4433b30a280676c4e22e369d79d5ba6ee1b4d48bab32ebe7d0ad2b4bb"
         );
-        let child = Command::new(binary)
+        let mut command = Command::new(binary);
+        command
             .args(["--ttl", "7200", "--port-file"])
             .arg(&port_file)
             .env("LD_PRELOAD", &library)
@@ -36,9 +37,15 @@ impl ClockServer {
                 directory.join("clock-offset-ns"),
             )
             .stdout(log.try_clone().unwrap())
-            .stderr(log)
-            .spawn()
-            .unwrap();
+            .stderr(log);
+        // Match the pinned PocketIC client and isolate replica process-group
+        // signals from the test runner, whose exit status gates qualification.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let child = command.spawn().unwrap();
         let mut server = Self {
             child,
             url: "http://127.0.0.1:1/".into(),
