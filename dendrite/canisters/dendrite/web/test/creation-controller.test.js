@@ -61,6 +61,16 @@ test("manager discovery joins authority and public catalogue metadata",async()=>
  f.gov.list_neurons=async()=>({full_neurons:[{id:[{id:11n}],controller:[other],hot_keys:[],visibility:[2]}],total_pages_available:[10n]});
  assert.deepEqual(await f.controller.discoverManagers(),{complete:false,managers:[]});
 });
+test("a resumed creation resolves manager names with an ID fallback",async()=>{
+ const f=fixture();await f.controller.review(guidedInput);
+ const receipt=f.controller.export(),resumed=fixture(f.state);
+ resumed.gov.list_known_neurons=async()=>({known_neurons:[{id:[{id:11n}],known_neuron_data:[{name:"Public manager"}]}]});
+ await resumed.controller.import(receipt);await resumed.controller.refresh();
+ assert.deepEqual(resumed.controller.observed.managerNames,["Public manager"]);
+ const unavailable=fixture(f.state);
+ await unavailable.controller.import(receipt);await unavailable.controller.refresh();
+ assert.deepEqual(unavailable.controller.observed.managerNames,["11"]);
+});
 test("new plans use the current minimum and keep unused provisioning cap in the setup account",async()=>{
  const f=fixture();f.state.minimum=130000000n;f.state.rate=49999n;
  await f.controller.review(guidedInput);assert.equal(f.controller.plan.stake_e8s,130000000n);

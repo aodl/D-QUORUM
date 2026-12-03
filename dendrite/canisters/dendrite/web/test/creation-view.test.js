@@ -56,6 +56,20 @@ test("guided creation shows the reviewed costs and pauses at the matching author
   assert.ok(!button(f.root,"Advance one reviewed configuration step"));
  }finally{f.close();}
 });
+test("ordinary setup preselects only one eligible manager when discovery completes",async()=>{
+ for(const [complete,expected] of [[true,"11"],[false,""]]){
+  const f=mount({planless:true,discoverManagers:async()=>({complete,managers:[{id:"11",name:"Known manager"}]})});
+  try{
+   await Promise.resolve();
+   const select=find(f.root,"manager-choice");
+   assert.equal(select.value,expected);
+   assert.match(select.textContent,/Known manager/);
+   assert.ok(!find(f.root,"stakeIcp")&&!find(f.root,"provisionCycles")&&!find(f.root,"returnAccount"));
+   await button(f.root,"Enter a manager ID").click();
+   assert.ok(find(f.root,"manager-id"));
+  }finally{f.close();}
+ }
+});
 test("old receipt and absent code cannot expose a reinstall action",()=>{
  const f=mount();try{f.c.observed={system:{controllers:[owner]},management:{version:3n}};f.view.render(f.root);assert.match(f.root.textContent,/provenance required/);assert.ok(!labels(f.root).some(s=>/Install/.test(s)));
   f.c.receipt.neuron_id=null;f.c.observed.management.version=0n;f.view.render(f.root);assert.ok(button(f.root,"Install the pinned bootstrap (install only)"));
