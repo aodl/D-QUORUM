@@ -13,8 +13,8 @@ remain unchanged.
 
 The undeployed [creation workflow](docs/operations/creation.md) additionally uses
 one temporary bootstrap per new neuron. The browser provisions it with only the
-user's stable II application principal P as controller. A one-manager test remains
-recoverable and NonCompliant. A production candidate requires actual registration
+user's stable II application principal P as controller. A one-manager test reaches
+a recoverable Ready state. A production candidate requires actual registration
 and demonstrated manager governance before separate code-removal and empty-controller
 confirmations. Qualification of these new paths is recorded separately from prior
 production records.

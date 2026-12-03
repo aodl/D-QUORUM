@@ -23,10 +23,12 @@ Dendrite and D-QUORUM receive no custody, controller authority or creation funds
 
 ## Profiles and a reviewed plan
 
-Use **Create a Dendrite** from the landing page. A recoverable test uses one
-distinct public known manager, including your own if you have authority. The
-pinned Governance claim starts with a seven-day lock. This profile stays visibly
-NonCompliant and cannot finalise, even if a receipt is edited to claim otherwise.
+Use **Create a Dendrite** from the landing page. Recoverable tests follow **Set up →
+Review → Create → Ready**. Choose one eligible public known manager. Dendrite
+preselects the manager when authenticated discovery finds exactly one eligible
+result. Governance starts the neuron with a seven-day lock. At Ready, use the
+recovery controls to start dissolution and later withdraw the stake. Finalisation
+is reserved for production candidates.
 
 A production candidate uses the shared Standard: 5–15 distinct known public
 managers, valid topic delegates/defaults, all required following, public visibility,
@@ -36,12 +38,13 @@ minimum stake, proposal fees and voting eligibility are read separately. A netwo
 whose voting minimum conflicts with that fixed lock blocks production creation;
 the application does not revise the Standard to fit it.
 
-Review P, origin/API/network, managers and observed authority, topic following,
-stake, independent cycle budget, reserve, fixed recovery account, proposed metadata,
-nonce, artifact and policy identities. Known registration is not proof of consent
-or independent human ownership. Creation never changes an existing manager's keys
-or following automatically. A profile change requires another fresh plan and
-cannot promote a test receipt into finalisation authority.
+Review the setup total, lock and return destination. Production setup uses named
+manager, topic and delegate selections and includes the proposed registration
+metadata. Technical details contain the network, principal, cycle allocation,
+nonce, artifact and policy identities. Registration establishes the public name.
+It does not establish consent or independent human ownership. Creation leaves
+existing managers' keys and following in their owners' control. A production
+candidate requires a fresh production plan.
 
 The pinned Governance API filters individual management ballots by the caller's
 controller/hotkey authority. The creator needs authority over a proposed manager

@@ -51,7 +51,7 @@ for the module-hash contract.
 | Rehearse | M -> Governance `MakeProposal(ManageNeuron(T, RefreshVotingPower {}))`; other M vote through reviewed controls | Verify exact target/action, Executed status, execution timestamp, tally and readable electorate. Caller-supplied success flags are insufficient. | Ballots are filtered to caller-controlled/hotkey neurons. Insufficient independently readable electorate evidence blocks automatic finalisation. |
 | Recover stake | C -> Governance `manage_neuron(Disburse { to_account = opt fixed_return; amount })` after proven dissolved state | Exact fixed return account; ledger block proves the transfer. Ambiguity stays pending. Underpayment may require separately reviewed top-up before claim. | No immediate locked-stake refund or delay reduction. Starting dissolution requires separate consent. |
 | Quiesce | P -> management `stop_canister(record { canister_id = C })` | Verify settled intents and stopped state. Stop does not undo remote effects. | Seal before stopping; only explicitly safe unseal before uninstall can resume mutation. |
-| Remove code | P -> management `uninstall_code(record { canister_id = C; sender_canister_version })` | Certified module absence with controllers still `[P]`; export checkpoint before next step. | Destroys code/state; P still controls C. Resume using receipt and external reads, without automatic reinstall. |
+| Remove code | P -> management `uninstall_code(record { canister_id = C; sender_canister_version })` | Certified module absence with controllers still `[P]`; persist the checkpoint before the next step. | Destroys code/state; P still controls C. Resume using receipt and external reads, without automatic reinstall. |
 | Remove controllers | P -> management `update_settings(record { canister_id = C; settings.controllers = opt vec {}; sender_canister_version })` | Separate full-ID confirmation and fresh C/T association, module absence and sole P controller. Reconcile lost reply by certified system state. | Irreversible ordinary authority removal. Fresh full evaluator report determines compliance; no routine rollback. |
 
 Management delegation targets do not restrict methods, `canister_id` arguments or
@@ -151,7 +151,7 @@ uses replicated controller-authorised status; management `canister_info` is not
 accepted as an ingress update. Every read/write pair still has a non-atomic gap.
 
 The receipt retains every reviewed plan revision and binds each financial/proposal
-intent to its original plan digest. A proposed replacement is exported before
+intent to its original plan digest. A proposed replacement is saved before
 dispatch and reconciled by a replicated read at its exact revision after a lost
 reply. Profile, P, network/origin, provisioning amounts/fee, deterministic account
 inputs, bootstrap digest and fixed return account cannot change. A changed manager,
