@@ -83,6 +83,17 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
     const gross=(plan.funding_budget_e8s-2n*plan.icp_fee_e8s)*rate.data.xdr_permyriad_per_icp;return {...price,estimatedGrossCycles:gross,estimatedDepositCredit:gross-cyclesFee,estimatedRemainingCycles:gross-3n*cyclesFee-plan.provision_cycles};}
   const account=()=>({owner:plan.owner,subaccount:[fundingSubaccount(plan.owner,plan.creation_id)]});
   const confirmed=kind=>receipt.intents.find(i=>i.kind===kind&&i.state==="Confirmed");
+  async function knownManagerNames(actor){
+    const catalogue=(await actor.list_known_neurons()).known_neurons;
+    if(!Array.isArray(catalogue)||catalogue.length>5000)throw Error("The known neuron list is unavailable.");
+    const names=new Map();
+    for(const n of catalogue){
+      const id=n.id?.[0]?.id,name=n.known_neuron_data?.[0]?.name;
+      if(typeof id!=="bigint"||id===0n||typeof name!=="string"||!name||names.has(String(id)))throw Error("The known neuron list is incomplete.");
+      names.set(String(id),name);
+    }
+    return names;
+  }
 
   function ownCanister(){if(!receipt?.canister_id)throw Error("The exact creation canister has not been established.");return Principal.fromText(receipt.canister_id);}
   async function verifyC({empty=false,installed=false}={}){const c=ownCanister(),system=await readSystem(c);if(!sole(system,plan.owner))throw Error("Creation canister no longer has exactly [P] as controllers.");
@@ -214,26 +225,29 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
     },
     get plan(){return plan;},get receipt(){return receipt;},get observed(){return observed;},get prepared(){return prepared;},get busy(){return busy;},get manifest(){return manifest;},get recoveryOnly(){return recoveryOnly;},get journalError(){return journalError;},get canUpgradeBootstrap(){return !!plan&&bytesHex(plan.bootstrap_sha256)!==currentManifest.sha256&&!receipt.bootstrap_upgrade;},
     async discoverManagers(){
-      const session=identity(),owner=session.principal.toText(),actor=await getNnsActor(),managers=new Map();
+      const session=identity(),owner=session.principal.toText(),actor=await getNnsActor(),eligible=new Set();
+      let complete=false;
       for(let page=0n;page<5n;page++){
         const response=await actor.list_neurons({...listRequest(0n),neuron_ids:[],include_neurons_readable_by_caller:true,page_number:[page],page_size:[100n]});
         if(!Array.isArray(response.full_neurons)||response.full_neurons.length>100)throw Error("Manager discovery is unavailable. Enter an existing manager ID.");
         for(const n of response.full_neurons){
           const id=n.id?.[0]?.id;
           if(typeof id!=="bigint"||id===0n||n.visibility?.[0]!==2||!(n.controller?.[0]?.toText()===owner||n.hot_keys?.some(p=>p.toText()===owner)))continue;
-          const name=n.known_neuron_data?.[0]?.name;
-          if(name)managers.set(String(id),{id:String(id),name});
+          eligible.add(String(id));
         }
         session.validate();
-        if((response.total_pages_available?.[0]??6n)<=page+1n)return {managers:[...managers.values()],complete:true};
+        if(typeof response.total_pages_available?.[0]==="bigint"&&response.total_pages_available[0]<=page+1n){complete=true;break;}
       }
-      return {managers:[...managers.values()],complete:false};
+      // The public list_neurons response deliberately omits known-neuron
+      // metadata. Join the signed-in caller's authority with the catalogue.
+      const names=eligible.size?await knownManagerNames(actor):new Map();
+      session.validate();
+      return {managers:[...eligible].filter(id=>names.has(id)).map(id=>({id,name:names.get(id)})),complete};
     },
     async knownManagers(){
-      const session=identity(),catalogue=(await(await getNnsActor()).list_known_neurons()).known_neurons;
-      if(!Array.isArray(catalogue)||catalogue.length>5000)throw Error("The known neuron list is unavailable.");
+      const session=identity(),names=await knownManagerNames(await getNnsActor());
       session.validate();
-      return catalogue.flatMap(n=>{const id=n.id?.[0]?.id,name=n.known_neuron_data?.[0]?.name;return id&&name?[{id:String(id),name}]:[]});
+      return [...names].map(([id,name])=>({id,name}));
     },
     async savedCreations(){
       const session=identity({bound:false}),owner=session.principal.toText(),rows=await journal?.list(owner)??[];

@@ -54,6 +54,13 @@ function fixture(shared,production=false,journal){
 }
 async function prepare(f){await f.controller.review(input);await f.controller.connect("FundProvisioning");await f.controller.prepareProvisioning();}
 const guidedInput={profile:"RecoverableTest",managers:["11"]};
+test("manager discovery joins authority and public catalogue metadata",async()=>{
+ const f=fixture();
+ f.gov.list_known_neurons=async()=>({known_neurons:[{id:[{id:11n}],known_neuron_data:[{name:"Public manager"}]}]});
+ assert.deepEqual(await f.controller.discoverManagers(),{complete:true,managers:[{id:"11",name:"Public manager"}]});
+ f.gov.list_neurons=async()=>({full_neurons:[{id:[{id:11n}],controller:[other],hot_keys:[],visibility:[2]}],total_pages_available:[10n]});
+ assert.deepEqual(await f.controller.discoverManagers(),{complete:false,managers:[]});
+});
 test("new plans use the current minimum and keep unused provisioning cap in the setup account",async()=>{
  const f=fixture();f.state.minimum=130000000n;f.state.rate=49999n;
  await f.controller.review(guidedInput);assert.equal(f.controller.plan.stake_e8s,130000000n);
