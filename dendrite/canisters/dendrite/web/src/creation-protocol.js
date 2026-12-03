@@ -220,6 +220,19 @@ export async function createProvisioningActors(session, options = {}) {
   return Object.freeze({ bootstrap: actor(bootstrapFactory, session.bootstrapCanisterId) });
 }
 
+export async function createProvisioningReader({host, local}) {
+  const agent = await HttpAgent.create({host, shouldFetchRootKey:local, verifyQuerySignatures:true, retryTimes:0});
+  const ledger = Actor.createActor(ledgerFactory,{agent,canisterId:ICP_LEDGER_CANISTER_ID});
+  const cmc = Actor.createActor(cmcFactory,{agent,canisterId:CMC_CANISTER_ID});
+  const cycles = Actor.createActor(cyclesFactory,{agent,canisterId:CYCLES_LEDGER_CANISTER_ID});
+  return {
+    icpFee:()=>ledger.icrc1_fee(),
+    quote:()=>cmc.get_icp_xdr_conversion_rate(),
+    cyclesFee:()=>cycles.icrc1_fee(),
+    fundingBalance:account=>ledger.icrc1_balance_of(account),
+  };
+}
+
 export async function readCreationLedgerBlock(index, options = {}) {
   const config = runtimeConfiguration(options);
   const agent = await HttpAgent.create({ host: config.host, shouldFetchRootKey: config.shouldFetchRootKey, verifyQuerySignatures: true, retryTimes: 0 });

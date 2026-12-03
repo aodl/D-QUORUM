@@ -60,17 +60,28 @@ unobserved change away and back cannot be ruled out by these APIs; the workflow
 must not describe its rehearsal as proof of continuous membership or independent
 human ownership. Missing/pruned execution evidence blocks automatic finalisation.
 
-## Separate provision and stake budgets
+## Setup funding and stake
 
 The supported route is a P-owned workflow ICP subaccount, CMC conversion into the
 same P-owned Cycles Ledger subaccount, Cycles Ledger creation with `[P]`, then
 installation of the certified, checksum-bound bootstrap asset. No factory or
 provisional management creation API is part of the positive journey.
 
-Copy the displayed account owner, subaccount and legacy identifier into your
-external wallet. Its funding fee is additional. The application reviews its own
-exact CMC payment, current ICP fee, fresh conversion rate, Cycles Ledger deposit
-and creation fees, authorised creation amount and estimated leftover cycles.
+New creation reads the current Governance minimum stake and reviews the total
+from a fresh conversion quote and current ledger fees. Send one ICP deposit to
+the setup address shown in the browser. Your wallet charges its own transfer fee.
+An alternate wallet format is available beside the address. The browser checks
+the balance and shows the shortfall while it waits.
+
+Receipt V3 uses a cumulative provisioning ceiling. The conversion pays only the
+rounded-up ICP required for the cycle allocation and known cycles fees. Prior
+reservation fees and the current reservation and transfer fees count against the
+ceiling. Unused headroom and overfunding stay as ICP in the setup account. V1 and V2
+receipts retain their original exact-budget conversion semantics and their bound
+bootstrap. Opening an old receipt never changes its stake, funding or return account.
+
+The technical details show the exact payment, current ICP fee, conversion rate,
+Cycles Ledger fees, authorised allocation and the fixed return destination.
 Conversion is irreversible after successful minting; spent/converted cycles are
 not refundable ICP. Costs depend on network economics and execution. There is no
 promise of a perpetual cycle balance or universal fixed provisioning cost.
@@ -107,12 +118,15 @@ creation reply, sole P controller, economical settings, never-installed status,
 exact module hash and replicated plan binding. It uses `install`, never `reinstall`.
 An uncertain install reply is resolved by checking that exact module/state.
 
-Stake is paid separately to Governance's C-and-nonce-derived staking subaccount.
-It is neither C's default ledger account nor an address derived from a numeric
-neuron ID. Direct external-wallet payment is preferred. The optional application
-payment is restricted to that exact address and reviewed amount. Underpayment
-pauses; overpayment is displayed and needs a fresh constrained review before
-claiming. Extra deposits confer no creator authority and are not silently spent.
+The browser pays required stake from the setup account to Governance's
+C-and-nonce-derived staking subaccount. It verifies the installed controller and
+its plan first. With V3 it pays only the observed shortfall, and a confirmed
+original payment cannot be used to justify another. A contribution arriving
+before claim counts toward the minimum. A later contribution can be refreshed on
+the same bound neuron. The funded balance, outgoing payment and Governance's
+cached stake are separate values. Recovery uses refreshed actual stake, current
+fees and the original return account. Older modules retain their original
+behavior until the owner explicitly reviews a supported migration.
 
 Readiness discloses C's otherwise unused default ICP balance. Before teardown,
 P must explicitly acknowledge that its current balance and any later arrivals
@@ -159,19 +173,23 @@ not freedom from a compromised browser or hostile creator.
 
 ## Receipts and uncertain outcomes
 
-Save the non-secret recovery intent before each application-originated monetary
-or proposal dispatch. Check the exact source, destination, amount, fees and
-request identity, then confirm. Save updated checkpoints after creation and before
-uninstall. Receipts contain public plan/revision history, account derivations,
-request arguments/digests, protocol references and certified historical transition
-evidence. They contain no keys, seeds or reusable signed delegation chains.
+The browser saves the validated nonsecret receipt in an IndexedDB journal keyed
+by network, canonical origin, creator and creation ID. It waits for durable
+writes before dispatch, after a financial reservation and when it learns original
+results. Revisions prevent a stale tab from replacing a newer journal. The
+on-chain reservation independently controls financial dispatch.
 
-Use **Resume creation**, import the saved JSON and reauthenticate as the same P.
-No localStorage, IndexedDB, cookie or shared registry restores a creation receipt.
-Imported Prepared operations become Unknown because they may have crossed the
-dispatch boundary. Strict schema/size checks and checksums detect malformed data;
-neither a checksum nor an imported phase grants authority. C, T, accounts, plan,
-module and current controllers are re-established independently.
+Use **My creations** and sign in as the original Dendrite principal to reopen a
+saved creation. The file export remains available for backup and another device.
+When browser storage is unavailable before a prepared request, download its
+recovery file before continuing. Review production proposals and each
+irreversible finalisation action separately.
+
+Receipts contain public plan history, account derivations, exact arguments and
+protocol evidence. Signing keys, signed envelopes, identities and delegations
+stay out of the journal. Reopened Prepared operations become Unknown because they
+may have crossed the dispatch boundary. The browser independently re-establishes
+the canister, neuron, accounts, plan, installed module and current controllers.
 
 | Uncertain boundary | Supported evidence and limitation |
 | --- | --- |

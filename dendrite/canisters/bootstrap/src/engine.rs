@@ -108,11 +108,8 @@ fn secure_target(s: &State, n: &Neuron) -> Result<u64, String> {
             "Target has self-management, hotkeys or incompatible not_for_profit setting".into(),
         );
     }
-    if n.cached_neuron_stake_e8s != s.plan.stake_e8s {
-        return Err(
-            "Observed stake differs from reviewed amount; review underpayment or extra funding"
-                .into(),
-        );
+    if n.cached_neuron_stake_e8s < s.plan.stake_e8s {
+        return Err("Observed stake is below the reviewed creation minimum".into());
     }
     Ok(id)
 }
@@ -234,14 +231,14 @@ pub(crate) async fn perform(
     }
     if step == Step::Claim {
         let balance = client.stake_balance(s.staking_subaccount.clone()).await?;
-        let economics = client.economics().await?;
-        if balance != s.plan.stake_e8s || balance < economics.neuron_minimum_stake_e8s {
-            return Err(
-                "Stake underpayment, overpayment or current minimum mismatch; no claim dispatched"
-                    .into(),
-            );
+        let claiming = s.phase == Phase::AwaitingStake;
+        if claiming {
+            let minimum = client.economics().await?.neuron_minimum_stake_e8s;
+            if balance < s.plan.stake_e8s.max(minimum) {
+                return Err("Stake is below the required minimum; no claim dispatched".into());
+            }
+            client.managers(s).await?;
         }
-        client.managers(s).await?;
         if let Some(n) = client.neuron(s).await? {
             if s.neuron_id.is_none()
                 && !matches!(
@@ -253,10 +250,14 @@ pub(crate) async fn perform(
             }
             let id = secure_target(s, &n)?;
             s.neuron_id = Some(id);
-            s.phase = Phase::Configuring;
-            return Ok(());
-        }
-        if s.neuron_id.is_some() {
+            if claiming {
+                s.phase = Phase::Configuring;
+                return Ok(());
+            }
+            if balance <= n.cached_neuron_stake_e8s {
+                return Ok(());
+            }
+        } else if s.neuron_id.is_some() || !claiming {
             return Err("Previously bound neuron is unavailable; never claim a replacement".into());
         }
         effect(client, s, Effect::Claim);
@@ -274,19 +275,25 @@ pub(crate) async fn perform(
         let Response::ClaimOrRefresh(reply) = response else {
             return Err("Unexpected claim response; preserve original intent".into());
         };
-        s.neuron_id = Some(
-            reply
-                .refreshed_neuron_id
-                .ok_or("Claim omitted neuron ID")?
-                .id,
-        );
+        let id = reply
+            .refreshed_neuron_id
+            .ok_or("Claim omitted neuron ID")?
+            .id;
+        if id == 0 || s.neuron_id.is_some_and(|bound| bound != id) {
+            return Err("Claim or refresh response changed the bound neuron ID".into());
+        }
+        s.neuron_id = Some(id);
         client.checkpoint(s);
         let n = client
             .neuron(s)
             .await?
             .ok_or("Claimed neuron is unavailable")?;
         secure_target(s, &n)?;
-        s.phase = Phase::Configuring;
+        if claiming {
+            s.phase = Phase::Configuring;
+        } else if n.cached_neuron_stake_e8s < balance {
+            return Err("Refreshed stake has not reached the observed balance".into());
+        }
         return Ok(());
     }
     let mut n = client
@@ -627,6 +634,13 @@ pub(crate) async fn perform(
             if !dissolved {
                 return Err(
                     "Locked stake cannot be refunded; separately review dissolution and wait"
+                        .into(),
+                );
+            }
+            if client.stake_balance(s.staking_subaccount.clone()).await? > n.cached_neuron_stake_e8s
+            {
+                return Err(
+                    "Additional stake is available. Refresh stake before reviewing the return"
                         .into(),
                 );
             }

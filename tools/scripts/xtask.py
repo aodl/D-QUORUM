@@ -184,7 +184,7 @@ def creation_mainnet_protocol():
 
 def creation_browser():
     prepare_bootstrap();prepare()
-    for case in ['real_ii_recoverable_creation_and_ledger_recovery','real_ii_production_creation_finalisation_and_subsequent_management']:
+    for case in ['real_ii_guided_creation_and_resume','real_ii_recoverable_creation_and_ledger_recovery','real_ii_production_creation_finalisation_and_subsequent_management']:
         run(['cargo','test','--locked','-p','quorum-pocketic','--test','browser_system','--','--ignored','--exact',case,'--nocapture'],kind='behaviour',name='creation signed browser:'+case)
     completed_suites.add('creation_browser')
 

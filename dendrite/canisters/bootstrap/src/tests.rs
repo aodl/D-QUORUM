@@ -218,7 +218,11 @@ impl CreationClient for Recording {
         let result = match command {
             Command::ClaimOrRefresh(_) => {
                 self.calls.borrow_mut().push("claim".into());
-                *self.neuron.borrow_mut() = Some(self.seed());
+                let mut n = prior.clone().unwrap_or_else(|| self.seed());
+                if let Some(balance) = self.balance_override.get() {
+                    n.cached_neuron_stake_e8s = balance;
+                }
+                *self.neuron.borrow_mut() = Some(n);
                 Response::ClaimOrRefresh(ClaimResponse {
                     refreshed_neuron_id: Some(NeuronId { id: 600 }),
                 })
@@ -343,7 +347,7 @@ impl CreationClient for Recording {
     async fn verify_return(&self, s: &State, block: u64) -> Result<(), String> {
         if self.return_block.get() == Some(block)
             && s.pending.as_ref().unwrap().expected_return_e8s
-                == Some(self.s.plan.stake_e8s - 10_000)
+                == Some(self.balance_override.get().unwrap_or(self.s.plan.stake_e8s) - 10_000)
         {
             Ok(())
         } else {
@@ -743,7 +747,7 @@ fn changed_self_manager_hotkeys_and_stake_cannot_advance() {
         .borrow_mut()
         .as_mut()
         .unwrap()
-        .cached_neuron_stake_e8s += 1;
+        .cached_neuron_stake_e8s -= 1;
     assert!(run(&c, &mut s, Step::Configure).is_err());
 }
 
@@ -966,7 +970,7 @@ fn a_typed_external_error_after_disbursement_retains_its_original_effect() {
 
 #[test]
 fn unavailable_bound_neuron_and_stake_mismatch_never_create_a_replacement() {
-    for amount in [199_999_999, 200_000_001] {
+    for amount in [1, 199_999_999] {
         let mut s = state(false);
         let c = Recording::new(&s);
         c.balance_override.set(Some(amount));
@@ -984,6 +988,43 @@ fn unavailable_bound_neuron_and_stake_mismatch_never_create_a_replacement() {
             .contains("never claim a replacement")
     );
     assert_eq!(c.count("claim"), 1);
+}
+
+#[test]
+fn contributions_before_and_after_claim_keep_the_same_neuron_and_increase_the_return() {
+    let mut s = state(false);
+    let c = Recording::new(&s);
+    c.balance_override.set(Some(205_000_000));
+    run(&c, &mut s, Step::Claim).unwrap();
+    while s.phase == Phase::Configuring {
+        run(&c, &mut s, Step::Configure).unwrap();
+    }
+    assert_eq!(s.phase, Phase::RecoverableTestReady);
+    run(&c, &mut s, Step::StartDissolving).unwrap();
+    let unlock = c.clock.get() + INITIAL_CLAIM_LOCK_SECONDS;
+    c.clock.set(unlock);
+    c.balance_override.set(Some(210_000_000));
+    let old = Step::Disburse {
+        expected_amount_e8s: 204_990_000,
+        expected_fee_e8s: 10_000,
+    };
+    assert!(run(&c, &mut s, old).unwrap_err().contains("Refresh stake"));
+    run(&c, &mut s, Step::Claim).unwrap();
+    assert_eq!(s.phase, Phase::Recovering);
+    assert_eq!(s.neuron_id, Some(600));
+    assert_eq!(c.count("claim"), 2);
+    run(&c, &mut s, Step::Claim).unwrap();
+    assert_eq!(c.count("claim"), 2);
+    run(
+        &c,
+        &mut s,
+        Step::Disburse {
+            expected_amount_e8s: 209_990_000,
+            expected_fee_e8s: 10_000,
+        },
+    )
+    .unwrap();
+    assert_eq!(s.phase, Phase::Recovered);
 }
 
 #[test]

@@ -13,6 +13,7 @@ import { createPreliminaryAnalyzer, STANDARD_VERSION } from "./preliminary-evalu
 import { runtimeConfiguration } from "./actor.js";
 import { createCreationController } from "./creation-controller.js";
 import { createCreationView } from "./creation-view.js";
+import { createCreationJournal } from "./creation-journal.js";
 
 function resources() {
   const node = document.createElement("p");
@@ -286,7 +287,9 @@ export function createApplication({
       return panel;
     }
     const principalText = authenticatedPrincipal.toText();
-    panel.append(element("p", `Dendrite principal: ${principalText}`));
+    const principalDisplay=element("p",currentView==="creation"?`Dendrite account ${principalText.slice(0,8)}…`:`Dendrite principal: ${principalText}`,"dendrite-principal");
+    principalDisplay.title=principalText;
+    panel.append(principalDisplay);
     const copy = element("button", "Copy principal");
     copy.addEventListener("click", () => copyText(principalText));
     const signOut = element("button", "Sign out");
@@ -495,7 +498,7 @@ export function createApplication({
       resources(),
     );
     const creationLinks = element("p", undefined, "creation-entry");
-    const create = element("a", "Create a Dendrite"), resume = element("a", "Resume creation");
+    const create = element("a", "Create a Dendrite"), resume = element("a", "My creations");
     create.href = "#/create"; resume.href = "#/resume";
     creationLinks.append(create, document.createTextNode(" · "), resume);
     root.append(creationLinks);
@@ -516,12 +519,18 @@ export function createApplication({
       const config = runtimeConfiguration();
       const bindings = { origin: location.origin ?? globalThis.location.origin, host: config.host, canisterId: config.canisterId, local: config.shouldFetchRootKey };
       creationController = createCreationController({ bindings,
+        journal: createCreationJournal(globalThis.indexedDB,bindings),
         getSession: () => authenticationTransition === "none" ? authenticatedSession : undefined,
         getNnsActor: async () => { if (!authenticatedNnsActor) throw Error("Sign in with the existing Governance-only identity first."); return authenticatedNnsActor; },
         getService: actor,
         onChange: () => { if (currentView === "creation" && creationContainer) creationView.render(creationContainer); },
       });
-      creationView = createCreationView({ controller: creationController, copyText, signedIn: () => !!authenticatedSession });
+      creationView = createCreationView({ controller: creationController, copyText,
+        signedIn: () => !!authenticatedSession,
+        owner: () => authenticatedPrincipal?.toText(),
+        route: () => location.hash==="#/resume"?"resume":"create",
+        isCurrent: () => currentView==="creation",
+      });
     }
     creationController.activate();
     renderCreation();

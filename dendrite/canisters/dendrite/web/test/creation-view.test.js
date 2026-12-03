@@ -40,6 +40,22 @@ test("creation browsing and test states never start consent or offer irreversibl
   assert.equal(f.calls.length,0);assert.ok(!labels(f.root).some(s=>/seal finalisation|removal of|Stop and verify/.test(s)));assert.match(f.root.textContent,/RecoverableTest/);
  }finally{f.close();}}
 });
+test("guided creation shows the reviewed costs and pauses at the matching authorization",async()=>{
+ const f=mount();try{
+  f.c.receipt.version=3;f.c.receipt.canister_id=null;f.c.receipt.neuron_id=null;
+  f.c.observed={fundingBalance:500000000n,quote:{fee:10000n,cyclesFee:100000000n,rate:{xdr_permyriad_per_icp:50000n}}};
+  f.view.render(f.root);
+  assert.match(f.root.textContent,/Review setup costs/);
+  assert.match(f.root.textContent,/2\.40046 ICP estimated total/);
+  assert.ok(!find(f.root,"stakeIcp"));
+  assert.equal(f.calls.length,0);
+  await button(f.root,"Approve test setup").click();
+  assert.deepEqual(f.calls.map(call=>call.name),["refresh"]);
+  await button(f.root,"Continue with Internet Identity to fund setup").click();
+  assert.deepEqual(f.calls.at(-2),{name:"connect",args:["FundProvisioning"]});
+  assert.ok(!button(f.root,"Advance one reviewed configuration step"));
+ }finally{f.close();}
+});
 test("old receipt and absent code cannot expose a reinstall action",()=>{
  const f=mount();try{f.c.observed={system:{controllers:[owner]},management:{version:3n}};f.view.render(f.root);assert.match(f.root.textContent,/provenance required/);assert.ok(!labels(f.root).some(s=>/Install/.test(s)));
   f.c.receipt.neuron_id=null;f.c.observed.management.version=0n;f.view.render(f.root);assert.ok(button(f.root,"Install the pinned bootstrap (install only)"));
@@ -89,8 +105,8 @@ test("registration and recovery reviews remain explicit and metadata is text saf
   assert.ok(!walk(f.root).some(n=>n.tagName==="IMG"));assert.match(f.root.textContent,/<img onerror=bad>/);
   find(f.root,"creation-proposer").value="11";await button(f.root,"Review global known-neuron registration proposal").click();assert.deepEqual(f.calls.at(-1),{name:"prepareNnsProposal",args:["Registration",11n]});
   find(f.root,"creation-dissolution-consent").checked=true;await button(f.root,"Start reviewed recovery dissolution").click();assert.deepEqual(f.calls.at(-1),{name:"advance",args:[{StartDissolving:null},{confirmed:true}]});
-  f.c.observed.stakeBalance=200000001n;f.view.render(f.root);assert.match(f.root.textContent,/Overpayment: 1 e8s extra/);
-  f.c.observed.stakeBalance=1n;f.view.render(f.root);assert.match(f.root.textContent,/Underpayment: 199999999/);
+  f.c.observed.stakeBalance=200000001n;f.view.render(f.root);assert.match(f.root.textContent,/Staking account balance 2\.00000001 ICP/);
+  f.c.observed.stakeBalance=1n;f.view.render(f.root);assert.match(f.root.textContent,/Staking account balance 0\.00000001 ICP/);
  }finally{f.close();}
 });
 test("plan revisions require an explicit saved review and untrusted files stay bounded",async()=>{
@@ -162,7 +178,7 @@ test("verified staking destinations and empty controller installation remain dis
 test("signed-out planning and unavailable authority or funding evidence never imply readiness",()=>{
  const signedOut=mount({planless:true,authenticated:false});try{assert.match(signedOut.root.textContent,/Sign in above/);assert.equal(walk(signedOut.root).find(n=>n.tagName==='BUTTON'&&n.textContent==='Review creation plan').disabled,true);assert.equal(signedOut.calls.length,0);}finally{signedOut.close();}
  const f=mount({production:true});try{f.c.observed.preflight={managers:[{id:11n,role:'No authority'}]};f.c.observed.quoteError='stale rate';f.c.observed.fundingBalance=0n;f.c.observed.cyclesBalance=0n;f.c.observed.awaitingPublicVisibility=true;f.c.observed.controllerIcpBalance=1n;f.c.observed.management={cycles:100000000000n};f.view.render(f.root);assert.match(f.root.textContent,/Other managers use their own II sessions/);assert.doesNotMatch(f.root.textContent,/long-lock commitment are blocked/);assert.match(f.root.textContent,/No conversion payment can be sent/);assert.match(f.root.textContent,/No public compliance report is asserted/);assert.match(f.root.textContent,/No additional ICP conversion/);assert.equal(f.calls.length,0);
-  f.c.observed.quote={fee:10000n,cyclesFee:100000000n,rate:{xdr_permyriad_per_icp:50000n,timestamp_seconds:1n},estimatedGrossCycles:5000000000000n,estimatedDepositCredit:4999900000000n,estimatedRemainingCycles:2999800000000n};f.c.observed.stakeBalance=f.c.plan.stake_e8s;f.view.render(f.root);assert.match(f.root.textContent,/deposit fee/);assert.match(f.root.textContent,/exact reviewed amount is present/);
+  f.c.observed.quote={fee:10000n,cyclesFee:100000000n,rate:{xdr_permyriad_per_icp:50000n,timestamp_seconds:1n},estimatedGrossCycles:5000000000000n,estimatedDepositCredit:4999900000000n,estimatedRemainingCycles:2999800000000n};f.c.observed.stakeBalance=f.c.plan.stake_e8s;f.view.render(f.root);assert.match(f.root.textContent,/deposit fee/);assert.match(f.root.textContent,/Staking account balance 2 ICP/);
  }finally{f.close();}
 });
 

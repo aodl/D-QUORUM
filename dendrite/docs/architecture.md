@@ -159,6 +159,13 @@ metadata or reviewed stake invalidates old readiness approvals. Open/adopted or
 unresolved external proposals block replacement. A profile change starts a separate
 creation and cannot turn a test receipt into finalisation authority.
 
+The browser journals the validated nonsecret receipt in IndexedDB. The owner,
+network, canonical origin and creation ID scope the entry. A strict transaction
+commits each write with a revision check. The browser records the original
+financial intent before dispatch, the ledger reservation before payment, and
+learned results at the corresponding boundaries. The canisters store no copy of
+this journal. The on-chain compare-and-set reservation still authorises dispatch.
+
 The plan digest is SHA-256 over the domain `dendrite-creation-plan-v1` and an
 explicit ordered binary encoding of every Plan field. Integers use fixed-width
 little endian; blobs/UTF-8 strings and vectors carry a 32-bit length; profile,

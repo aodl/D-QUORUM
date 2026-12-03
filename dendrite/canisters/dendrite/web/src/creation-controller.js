@@ -8,7 +8,8 @@ import {Actor,HttpAgent} from "@icp-sdk/core/agent";
 import {IDL} from "@icp-sdk/core/candid";
 import {Principal} from "@icp-sdk/core/principal";
 import {createBrowserProvisioningSession,ICP_LEDGER_CANISTER_ID,CMC_CANISTER_ID,CYCLES_LEDGER_CANISTER_ID,NNS_GOVERNANCE_CANISTER_ID} from "./auth.js";
-import {createProvisioningActors,creationArgumentTypes,creationRegistrationMetadata,verifyCreationRegistrationMetadata,encodeBootstrapPlan,encodeCreationRegistrationProposal,createCanisterWithWitness,bootstrapStatusWithWitness,verifyCreationWitness,readCreationLedgerBlock,verifyOriginalCreationBurn,readCreationStakeBalance,readCreationControllerIcpBalance,creationProposalWithWitness,creationFinancialWithWitness,creationRequestBinding,readCreationRequestWitness} from "./creation-protocol.js";
+import {createProvisioningActors,createProvisioningReader,creationArgumentTypes,creationRegistrationMetadata,verifyCreationRegistrationMetadata,encodeBootstrapPlan,encodeCreationRegistrationProposal,createCanisterWithWitness,bootstrapStatusWithWitness,verifyCreationWitness,readCreationLedgerBlock,verifyOriginalCreationBurn,readCreationStakeBalance,readCreationControllerIcpBalance,creationProposalWithWitness,creationFinancialWithWitness,creationRequestBinding,readCreationRequestWitness} from "./creation-protocol.js";
+import {conversionCost} from "./creation-cost.js";
 import {createCreationPlan,verifySealedControllerChanges,creationVotingMinimum,createCreationRevision,parseCreationPlan,planJson,creationPreflight,creationPlanDigest} from "./creation-plan.js";
 import {newCreationReceipt,importCreationReceipt,exportCreationReceipt,addCreationIntent,settleCreationIntent,checkpointCreation,receiptContentDigest,validateCreationReceipt,applyCreationRevision} from "./creation-receipt.js";
 import {bytesHex,hexBytes,sha256Hex,fundingSubaccount,stakingSubaccount,legacyAccount,principalSubaccount} from "./creation-accounts.js";
@@ -32,15 +33,16 @@ const sole=(state,owner)=>state.controllers.length===1&&state.controllers[0].toT
 const unwrap=result=>{if(!result||!("Ok"in result))throw Error(String(result?.Err??"Replicated operation rejected."));return result.Ok;};
 const listRequest=id=>({neuron_ids:[id],include_neurons_readable_by_caller:false,include_empty_neurons_readable_by_caller:[false],include_public_neurons_in_full_neurons:[true],page_number:[0n],page_size:[1n],neuron_subaccounts:[]});
 
-export function createCreationController({bindings,getSession,getNnsActor,getService,onChange=()=>{},transport={}}){
+export function createCreationController({bindings,getSession,getNnsActor,getService,onChange=()=>{},transport={},journal}){
   let plan,receipt,observed={},prepared,savedDigest,epoch=0,busy=false,active=true,recoveryOnly=false;
+  let journalRevision,journalError,reader,backupDispatch=false;
   const capabilities=new Map();
   const currentManifest=typeof __DENDRITE_BOOTSTRAP_MANIFEST__!=="undefined"?__DENDRITE_BOOTSTRAP_MANIFEST__:globalThis.__DENDRITE_BOOTSTRAP_MANIFEST__;
   let manifest=currentManifest;
   const teamVote=createCreationTeamVote({bindings,getSession,getNnsActor,readSystem:(id)=>readSystem(id),currentManifest,getGeneration:()=>epoch,ensureActive:()=>ensureActive()});
   const notify=()=>onChange();
   const ensureActive=()=>{if(!active)throw Error("Creation route changed. Resume with fresh authority.");};
-  const identity=()=>{ensureActive();const session=getSession();if(!session)throw Error("Sign in with Internet Identity first.");session.validate();if(plan&&session.principal.toText()!==plan.owner.toText())throw Error("Wrong II identity: authenticate as the receipt's creator P.");return session;};
+  const identity=({bound=true}={})=>{ensureActive();const session=getSession();if(!session)throw Error("Sign in with Internet Identity first.");session.validate();if(bound&&plan&&session.principal.toText()!==plan.owner.toText())throw Error("Wrong II identity: authenticate as the receipt's creator P.");return session;};
   const actorFor=profile=>{identity();const capability=capabilities.get(profile);if(capability&&profile!=="FundProvisioning"&&capability.session.bootstrapCanisterId!==receipt?.canister_id)throw Error("Capability belongs to another creation canister. Consent to this exact controller again.");if(!capability)throw Error(`Consent to ${profile} first.`);capability.session.validate();return capability.actors;};
   const readSystem=transport.readSystem??(async id=>createCertifiedCanisterStateReader({host:bindings.host,fetchRootKey:bindings.local}).read(id));
   const readLedgerBlock=transport.readLedgerBlock??readCreationLedgerBlock;
@@ -53,17 +55,32 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
   const boundModule=()=>hexBytes(receipt?.bootstrap_upgrade?.state==="Confirmed"?receipt.bootstrap_upgrade.to_sha256:bytesHex(plan.bootstrap_sha256));
   const fullWorkflow=()=>{if(recoveryOnly)throw Error("Recovery-only resume cannot provision, edit, configure, register or finalise a creation. Original historical provenance is still required for those actions.");};
   const guard=(ignore,options)=>{identity();if(!options?.recovery)fullWorkflow();if(receipt?.bootstrap_upgrade&&receipt.bootstrap_upgrade.state!=="Confirmed")throw Error("Reconcile the exact approved historical module migration before another write.");settled(ignore,options);if(!plan)throw Error("Review a creation plan first.");if(receipt.proposed_plan)throw Error("Reconcile or cancel the reviewed plan revision before another write.");if(creationPlanDigest(plan)!==receipt.plan_digest)throw Error("The reviewed plan changed. No write is authorised.");};
-  async function run(operation){ensureActive();if(busy)throw Error("Another creation operation is in progress.");busy=true;const generation=epoch;notify();
-    const check=()=>{if(epoch!==generation||!active)throw Error("Operation interrupted by sign-out or route change. Preserve its original recovery intent.");identity();};
-    try{return await operation(check);}finally{busy=false;notify();}}
+  async function persist(required=false){
+    if(!journal||!receipt)return;
+    try{
+      journalRevision=await journal.save(receipt.plan.owner,receipt.plan.creation_id,exportCreationReceipt(receipt),journalRevision,recoveryOnly);
+      journalError=undefined;
+    }catch(error){
+      journalError=error;
+      if(error.staleJournal||required&&!backupDispatch)throw Error(error.staleJournal?error.message:"Browser storage is unavailable. Download the recovery file before continuing.");
+    }
+  }
+  async function run(operation,options){ensureActive();if(busy)throw Error("Another creation operation is in progress.");busy=true;const generation=epoch;notify();
+    const check=()=>{if(epoch!==generation||!active)throw Error("Operation interrupted by sign-out or route change. Preserve its original recovery intent.");identity(options);};
+    try{return await operation(check);}finally{try{await persist();}finally{busy=false;notify();}}}
   async function preflight(forPlan=plan){const session=identity();const result=await creationPreflight(forPlan,{actor:await getNnsActor(),targetId:receipt?.neuron_id?BigInt(receipt.neuron_id):undefined});session.validate();return result;}
   function registrationEligible(n,economics){const dissolve=n.dissolve_state?.[0],remaining=dissolve?.DissolveDelaySeconds??(dissolve?.WhenDissolvedTimestampSeconds===undefined?undefined:dissolve.WhenDissolvedTimestampSeconds-nanos()/1_000_000_000n);
     return typeof remaining==="bigint"&&remaining>=creationVotingMinimum(economics)&&n.deciding_voting_power?.[0]>0n;}
-  async function quote(){const {ledger,cmc,cycles}=actorFor("FundProvisioning");
-    if(receipt&&confirmed("ConvertCycles")){const converted=confirmed("ConvertCycles");return {cyclesOnly:true,fee:null,cyclesFee:await cycles.icrc1_fee(),rate:converted.reviewed_conversion_rate===null?null:{timestamp_seconds:BigInt(converted.reviewed_quote_timestamp),xdr_permyriad_per_icp:BigInt(converted.reviewed_conversion_rate)},observedAt:BigInt(Math.floor(Date.now()/1000))};}
-    const fee=await ledger.icrc1_fee(),cyclesFee=await cycles.icrc1_fee(),rate=await cmc.get_icp_xdr_conversion_rate();
+  const publicReader=()=>reader??=(transport.provisioningReader?.()??createProvisioningReader(bindings));
+  async function quote({publicOnly=false}={}){
+    const a=publicOnly?await publicReader():actorFor("FundProvisioning");
+    const cyclesFee=await (publicOnly?a.cyclesFee():a.cycles.icrc1_fee());
+    if(!publicOnly&&receipt&&confirmed("ConvertCycles")){const converted=confirmed("ConvertCycles");return {cyclesOnly:true,fee:null,cyclesFee,rate:converted.reviewed_conversion_rate===null?null:{timestamp_seconds:BigInt(converted.reviewed_quote_timestamp),xdr_permyriad_per_icp:BigInt(converted.reviewed_conversion_rate)},observedAt:BigInt(Math.floor(Date.now()/1000))};}
+    const [fee,rate]=await Promise.all(publicOnly?[a.icpFee(),a.quote()]:[a.ledger.icrc1_fee(),a.cmc.get_icp_xdr_conversion_rate()]);
     const now=BigInt(Math.floor(Date.now()/1000));if(rate.data.timestamp_seconds>now+300n||rate.data.timestamp_seconds<now-300n||rate.data.xdr_permyriad_per_icp===0n)throw Error("Conversion quote is stale or unavailable; spending is blocked.");
-    const gross=(plan.funding_budget_e8s-2n*plan.icp_fee_e8s)*rate.data.xdr_permyriad_per_icp;return {fee,cyclesFee,rate:rate.data,observedAt:now,estimatedGrossCycles:gross,estimatedDepositCredit:gross-cyclesFee,estimatedRemainingCycles:gross-3n*cyclesFee-plan.provision_cycles};}
+    const price={fee,cyclesFee,rate:rate.data,observedAt:now};
+    if(publicOnly||receipt?.version===3)return price;
+    const gross=(plan.funding_budget_e8s-2n*plan.icp_fee_e8s)*rate.data.xdr_permyriad_per_icp;return {...price,estimatedGrossCycles:gross,estimatedDepositCredit:gross-cyclesFee,estimatedRemainingCycles:gross-3n*cyclesFee-plan.provision_cycles};}
   const account=()=>({owner:plan.owner,subaccount:[fundingSubaccount(plan.owner,plan.creation_id)]});
   const confirmed=kind=>receipt.intents.find(i=>i.kind===kind&&i.state==="Confirmed");
 
@@ -93,11 +110,11 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
     const requestBinding=financial||["Registration","Rehearsal"].includes(kind)?creationRequestBinding({owner:plan.owner,destination,methodName:method,argument,nonce:nonce("operation")}):null;
     const reservation=financial?dispatchReservation(plan,kind,argument,financial.fee,financial.generation,createdAt,requestBinding.request_id):null;
     const reservationBinding=reservation?creationRequestBinding({owner:plan.owner,destination,methodName:"icrc2_approve",argument:hexBytes(reservation.argument),nonce:nonce("reservation"),ingressExpiry:BigInt(requestBinding.request.ingress_expiry)}):null;
-    const intent=addCreationIntent(receipt,{kind,destination,argument,createdAtTime:createdAt,reservation,requestBinding,reservationBinding,reviewedFee:financial&&kind!=="CreateCanister"?args.fee[0]:null,reviewedCyclesFee:financial&&kind==="CreateCanister"?financial.fee:null,priorDispatchFees:financial?.spentFees??null,id:operationId});
+    const pricing=["PayConversion","ConvertCycles","CreateCanister"].includes(kind)?observed.quote:undefined;
+    const intent=addCreationIntent(receipt,{kind,destination,argument,createdAtTime:createdAt,reservation,requestBinding,reservationBinding,reviewedFee:financial&&kind!=="CreateCanister"?args.fee[0]:null,reviewedCyclesFee:pricing?.cyclesFee??null,conversionRate:pricing?.rate?.xdr_permyriad_per_icp??null,quoteTimestamp:pricing?.rate?.timestamp_seconds??null,priorDispatchFees:financial?.spentFees??null,id:operationId});
     if(["PayConversion","PayStake"].includes(kind)){intent.reviewed_amount_e8s=String(args.amount);intent.reviewed_fee_e8s=String(args.fee[0]);}
     if(kind==="ReturnIcp"){intent.reviewed_amount_e8s=String(args.amount.e8s);intent.reviewed_fee_e8s=String(args.fee.e8s);}
     if(kind==="DisburseStake"){intent.reviewed_amount_e8s=String(observed.disbursementReview.amount);intent.reviewed_fee_e8s=String(observed.disbursementReview.fee);}
-    if(["PayConversion","ConvertCycles","CreateCanister"].includes(kind)){intent.reviewed_cycles_fee=String(observed.quote.cyclesFee);intent.reviewed_conversion_rate=observed.quote.rate?String(observed.quote.rate.xdr_permyriad_per_icp):null;intent.reviewed_quote_timestamp=observed.quote.rate?String(observed.quote.rate.timestamp_seconds):null;}
     prepared={intent,args,type,send,details,...(reservation?{reservationArgs:validateDispatchReservation(reservation,intent,plan)}:{}),...(["PayConversion","ConvertCycles","CreateCanister"].includes(kind)?{reviewedQuote:{rate:observed.quote.rate?.xdr_permyriad_per_icp??null,cyclesFee:observed.quote.cyclesFee}}:{})};savedDigest=undefined;notify();return prepared;
   }
   async function financialGeneration(kind,ledger){
@@ -124,9 +141,9 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
     const approval=validateDispatchReservation(intent.dispatch_reservation,intent,plan),reserved=await financialWithWitness(ledger,"icrc2_approve",approval,intent.reservation_binding);
     intent.dispatch_reservation.reply_witness=reserved.witness;
     if(reserved.value.Ok===undefined){const refused=reservationRefusal(reserved.value,kind,approval),code=Object.keys(reserved.value.Err??{})[0]??"malformed";const e=Error(`Dispatch reservation was not newly granted (${refused??code}). Duplicate, lost or competing reservations never authorise another financial request; retain the original identity.`);if(refused)e.knownRejected=true;throw e;}
-    intent.dispatch_reservation.block_id=String(reserved.value.Ok);check();
+    intent.dispatch_reservation.block_id=String(reserved.value.Ok);await persist(true);check();
     const proof=await financialWithWitness(ledger,method,args,intent.request_binding);
-    intent.reply_witness=proof.witness;
+    intent.reply_witness=proof.witness;await persist(true);
     const refusal=financialRefusal(proof.value,kind);if(refusal){const e=Error(`Ledger conclusively refused the first reserved ${kind} request: ${refusal}. Review repaired conditions and a new bounded attempt.`);e.knownRejected=true;throw e;}
     return proof;
   }
@@ -195,25 +212,78 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
       async prepare(manager){return run(async check=>{const result=await teamVote.prepare(manager);check();return result;});},
       async submit(options){return run(async check=>{const result=await teamVote.submit(options);check();return result;});},
     },
-    get plan(){return plan;},get receipt(){return receipt;},get observed(){return observed;},get prepared(){return prepared;},get busy(){return busy;},get manifest(){return manifest;},get recoveryOnly(){return recoveryOnly;},get canUpgradeBootstrap(){return !!plan&&bytesHex(plan.bootstrap_sha256)!==currentManifest.sha256&&!receipt.bootstrap_upgrade;},
+    get plan(){return plan;},get receipt(){return receipt;},get observed(){return observed;},get prepared(){return prepared;},get busy(){return busy;},get manifest(){return manifest;},get recoveryOnly(){return recoveryOnly;},get journalError(){return journalError;},get canUpgradeBootstrap(){return !!plan&&bytesHex(plan.bootstrap_sha256)!==currentManifest.sha256&&!receipt.bootstrap_upgrade;},
+    async discoverManagers(){
+      const session=identity(),owner=session.principal.toText(),actor=await getNnsActor(),managers=new Map();
+      for(let page=0n;page<5n;page++){
+        const response=await actor.list_neurons({...listRequest(0n),neuron_ids:[],include_neurons_readable_by_caller:true,page_number:[page],page_size:[100n]});
+        if(!Array.isArray(response.full_neurons)||response.full_neurons.length>100)throw Error("Manager discovery is unavailable. Enter an existing manager ID.");
+        for(const n of response.full_neurons){
+          const id=n.id?.[0]?.id;
+          if(typeof id!=="bigint"||id===0n||n.visibility?.[0]!==2||!(n.controller?.[0]?.toText()===owner||n.hot_keys?.some(p=>p.toText()===owner)))continue;
+          const name=n.known_neuron_data?.[0]?.name;
+          if(name)managers.set(String(id),{id:String(id),name});
+        }
+        session.validate();
+        if((response.total_pages_available?.[0]??6n)<=page+1n)return {managers:[...managers.values()],complete:true};
+      }
+      return {managers:[...managers.values()],complete:false};
+    },
+    async knownManagers(){
+      const session=identity(),catalogue=(await(await getNnsActor()).list_known_neurons()).known_neurons;
+      if(!Array.isArray(catalogue)||catalogue.length>5000)throw Error("The known neuron list is unavailable.");
+      session.validate();
+      return catalogue.flatMap(n=>{const id=n.id?.[0]?.id,name=n.known_neuron_data?.[0]?.name;return id&&name?[{id:String(id),name}]:[]});
+    },
+    async savedCreations(){
+      const session=identity({bound:false}),owner=session.principal.toText(),rows=await journal?.list(owner)??[];
+      session.validate();
+      return rows.flatMap(row=>{try{
+        const {plan:p,receipt:r}=importCreationReceipt(row.json,bindings);
+        return p.owner.toText()===owner&&r.plan.creation_id===row.id?[{...row,plan:r.plan,canister:r.canister_id,neuron:r.neuron_id}]:[];
+      }catch{return [];}});
+    },
     hasCapability(profile){try{return !!actorFor(profile);}catch{return false;}},
     async connect(profile){return run(async check=>{identity();const existing=capabilities.get(profile);if(existing)await existing.auth.signOut();
       const auth=authFactory(profile,profile==="FundProvisioning"?undefined:receipt?.canister_id);let published=false;try{const session=await auth.signIn();check();
         if(session.principal.toText()!==getSession().principal.toText())throw Error("Provisioning authenticated a different P. No controller or financial operation was made.");
         const actors=await actorsFactory(session);check();capabilities.set(profile,{auth,session,actors});published=true;
       }finally{if(!published)await auth.signOut();}});},
-    async review(input){return run(async check=>{identity();if(receipt&&(receipt.canister_id||receipt.intents.length))throw Error("Preserve the existing creation and use its recovery receipt. A profile change requires a separate fresh creation.");
-      if(!manifest?.sha256)throw Error("Certified bootstrap artifact manifest is unavailable.");const economics=await(await getNnsActor()).get_network_economics_parameters();check();const next=createCreationPlan({...input,ledgerFeeE8s:economics.transaction_fee_e8s},getSession().principal,bindings,manifest);const capability=await(await getService()).controller_observation(0n);if(typeof capability?.Err?.InvalidNeuronId!=="string")throw Error("The paired stateless verifier lacks the required controller-history API. Creation is blocked before funding.");const evidence=await preflight(next);check();plan=next;receipt=newCreationReceipt(plan);observed={preflight:evidence};prepared=undefined;checkpointCreation(receipt,"Plan",{digest:receipt.plan_digest});});},
-    async import(json,{recoveryOnly:limited=false,confirmed:approved=false}={}){return run(async check=>{identity();if(receipt?.intents.some(i=>["Prepared","Unknown"].includes(i.state)))throw Error("Retain and reconcile the current unresolved creation before importing another.");
+    async review(input){return run(async check=>{identity();if(receipt)throw Error("Preserve the existing creation before starting a separate plan.");
+      if(!manifest?.sha256)throw Error("Certified bootstrap artifact manifest is unavailable.");
+      const economics=await(await getNnsActor()).get_network_economics_parameters();
+      const capped=input.stakeIcp===undefined,q=capped?await quote({publicOnly:true}):undefined;
+      const allocation=capped?2_000_000_000_000n:input.provisionCycles;
+      const cost=q?conversionCost(allocation,q):undefined;
+      const terms=q?{stakeE8s:economics.neuron_minimum_stake_e8s,provisionCycles:allocation,provisionE8s:cost.current+(cost.current+19n)/20n}:input;
+      check();const next=createCreationPlan({...input,...terms,ledgerFeeE8s:q?.fee??economics.transaction_fee_e8s},getSession().principal,bindings,manifest);const capability=await(await getService()).controller_observation(0n);if(typeof capability?.Err?.InvalidNeuronId!=="string")throw Error("The paired stateless verifier lacks the required controller-history API. Creation is blocked before funding.");
+      const evidence=await preflight(next);check();plan=next;receipt=newCreationReceipt(plan,{capped});journalRevision=undefined;observed={preflight:evidence,quote:q};prepared=undefined;checkpointCreation(receipt,"Plan",{digest:receipt.plan_digest});});},
+    async reviewUpdatedCosts(){return run(async check=>{
+      identity();
+      if(receipt?.version!==3||receipt.canister_id||receipt.intents.length)throw Error("The original spending terms are already bound to an operation. Keep this creation and use its recovery controls.");
+      const q=await quote({publicOnly:true}),cost=conversionCost(plan.provision_cycles,q);
+      const economics=await(await getNnsActor()).get_network_economics_parameters();
+      const next=parseCreationPlan({...planJson(plan),stake_e8s:String(economics.neuron_minimum_stake_e8s),
+        icp_fee_e8s:String(q.fee),funding_budget_e8s:String(cost.current+(cost.current+19n)/20n)},bindings);
+      const evidence=await preflight(next);check();
+      const previous=receipt.plan_digest,checkpoints=receipt.checkpoints;
+      plan=next;receipt=newCreationReceipt(plan,{capped:true});receipt.checkpoints=checkpoints;
+      checkpointCreation(receipt,"Plan",{previous,digest:receipt.plan_digest});
+      observed={...observed,preflight:evidence,quote:q,minimumChanged:false};
+    });},
+    async import(json,{recoveryOnly:limited=false,confirmed:approved=false,stored}={}){return run(async check=>{identity({bound:false});if(receipt&&receipt.plan.creation_id!==stored?.id&&receipt.intents.some(i=>["Prepared","Unknown"].includes(i.state)))throw Error("Retain and reconcile the current unresolved creation before importing another.");
       const imported=importCreationReceipt(json,bindings);const originalArtifact=creationArtifact(bytesHex(imported.plan.bootstrap_sha256),currentManifest),upgrade=imported.receipt.bootstrap_upgrade;
       if(upgrade){creationArtifact(upgrade.to_sha256,currentManifest);if(upgrade.from_sha256!==originalArtifact.sha256)throw Error("Migration does not bind the original reviewed artifact.");}
-      const selectedArtifact=upgrade?.state==="Confirmed"?creationArtifact(upgrade.to_sha256,currentManifest):originalArtifact;if(imported.plan.owner.toText()!==getSession().principal.toText())throw Error("Receipt belongs to another II application principal P.");
+      const selectedArtifact=upgrade?.state==="Confirmed"?creationArtifact(upgrade.to_sha256,currentManifest):originalArtifact;if(imported.plan.owner.toText()!==getSession().principal.toText())throw Error("Wrong II identity: authenticate as the receipt's creator P.");
+      const existing=await journal?.list(imported.receipt.plan.owner).then(rows=>rows.find(row=>row.id===imported.receipt.plan.creation_id),()=>undefined);
+      if(stored&&(!existing||existing.revision!==stored.revision||existing.json!==json))throw Error("This creation changed in another tab. Reload your saved creations.");
+      if(!stored&&existing&&existing.json!==json)throw Error("This creation already has a local journal. Open it from My creations.");
       if(limited){if(!approved||!imported.receipt.canister_id||!imported.receipt.neuron_id||imported.receipt.proposed_plan)throw Error("Explicitly approve recovery-only resume of an existing claimed neuron and its installed controller, with no pending plan revision.");const system=await readSystem(Principal.fromText(imported.receipt.canister_id));if(!sole(system,imported.plan.owner)||!system.moduleHash||!same(system.moduleHash,hexBytes(upgrade?.state==="Confirmed"?upgrade.to_sha256:bytesHex(imported.plan.bootstrap_sha256))))throw Error("Recovery-only resume requires fresh certified approved code and exactly [P]; absent or unknown code cannot use this path.");}
       else if(imported.receipt.canister_id)await verifyCreationProvenanceFor(imported.receipt,imported.plan);
-      check();await discardCapabilities();check();manifest=selectedArtifact;plan=imported.plan;receipt=imported.receipt;recoveryOnly=limited;observed={recoveryOnly:limited};prepared=undefined;savedDigest=undefined;});},
+      check();await discardCapabilities();check();manifest=selectedArtifact;plan=imported.plan;receipt=imported.receipt;journalRevision=existing?.revision;recoveryOnly=limited;observed={recoveryOnly:limited};prepared=undefined;savedDigest=undefined;},{bound:false});},
     export(){if(!receipt)throw Error("No creation receipt yet.");const json=exportCreationReceipt(receipt);savedDigest=receiptContentDigest(receipt);return json;},
     async newPlan({confirmed:approved=false}={}){return run(async check=>{identity();settled();if(!approved||!receipt||savedDigest!==receiptContentDigest(receipt))throw Error("Save this creation's current recovery receipt and explicitly confirm preserving its canister, funds and authority before starting another plan.");
-      for(const capability of capabilities.values())await capability.auth.signOut();check();capabilities.clear();plan=undefined;receipt=undefined;prepared=undefined;savedDigest=undefined;recoveryOnly=false;observed={};});},
+      for(const capability of capabilities.values())await capability.auth.signOut();check();capabilities.clear();plan=undefined;receipt=undefined;prepared=undefined;savedDigest=undefined;recoveryOnly=false;journalRevision=undefined;manifest=currentManifest;observed={};});},
     async reviewRevision(input){return run(async check=>{guard();await state();const next=createCreationRevision(plan,input,bindings,manifest);if(receipt.neuron_id&&next.managers.includes(BigInt(receipt.neuron_id)))throw Error("The target cannot manage itself.");await preflight(next);check();receipt.proposed_plan=planJson(next);savedDigest=undefined;});},
     async commitRevision({confirmed:approved=false}={}){return run(async check=>{fullWorkflow();identity();settled();if(!approved||!receipt.proposed_plan||savedDigest!==receiptContentDigest(receipt))throw Error("Save and explicitly approve the exact proposed plan revision first.");const next=parseCreationPlan(receipt.proposed_plan,bindings);await state();await preflight(next);check();
       const s=unwrap(await actorFor("CallBootstrap").bootstrap.replace_plan(plan.revision,next));if(creationPlanDigest(s.plan)!==creationPlanDigest(next)||s.controller.toText()!==receipt.canister_id||s.neuron_id[0]?.toString()!==(receipt.neuron_id??undefined))throw Error("Replacement readback does not match the exact reviewed creation.");check();applyCreationRevision(receipt,next);plan=next;observed.state=s;prepared=undefined;savedDigest=undefined;checkpointCreation(receipt,"Plan",{revision:String(plan.revision),digest:receipt.plan_digest});});},
@@ -221,15 +291,26 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
       if(creationPlanDigest(s.plan)!==creationPlanDigest(next)||s.controller.toText()!==receipt.canister_id||s.neuron_id[0]?.toString()!==(receipt.neuron_id??undefined))throw Error("The proposed revision is not independently established; retain both reviewed plans.");check();applyCreationRevision(receipt,next);plan=next;observed.state=s;savedDigest=undefined;checkpointCreation(receipt,"Plan",{revision:String(plan.revision),reconciled:true});});},
     async cancelRevision(){return run(async check=>{fullWorkflow();identity();settled();if(!receipt.proposed_plan)throw Error("No plan revision is pending.");await state();check();receipt.proposed_plan=null;savedDigest=undefined;});},
     async refresh(){return run(async check=>{identity();if(!plan)return;
+      if(receipt.version===3&&!capabilities.has("FundProvisioning")){
+        const a=await publicReader();observed.fundingBalance=await a.fundingBalance(account());
+        if(!receipt.canister_id&&!confirmed("PayConversion"))observed.quote=await quote({publicOnly:true});
+      }
+      if(receipt.version===3&&!receipt.canister_id&&!receipt.intents.length){
+        const economics=await(await getNnsActor()).get_network_economics_parameters();
+        observed.minimumChanged=economics.neuron_minimum_stake_e8s!==plan.stake_e8s;
+      }
       if(capabilities.has("FundProvisioning")){const a=actorFor("FundProvisioning");observed.fundingBalance=await a.ledger.icrc1_balance_of(account());observed.cyclesBalance=await a.cycles.icrc1_balance_of(account());
+        if(receipt.version===3&&receipt.canister_id)observed.fee=await a.ledger.icrc1_fee();
         if(!receipt.canister_id){try{observed.quote=await quote();observed.quoteError=undefined;}catch(error){observed.quote=undefined;observed.quoteError=String(error?.message??error).slice(0,300);}}}
       if(receipt.canister_id){if(!recoveryOnly)await verifyCreationProvenance();observed.system=await readSystem(ownCanister());if(recoveryOnly){observed.recoveryBound=false;await verifyC({installed:true});}if(capabilities.has("ManageBootstrap")&&sole(observed.system,plan.owner)){const status=await actorFor("ManageBootstrap").management.canister_status({canister_id:ownCanister()});observed.management=status;observed.stopped=variant(status.status)==="stopped";observed.running=variant(status.status)==="running";}
         if(observed.system.moduleHash&&same(observed.system.moduleHash,boundModule())&&capabilities.has("CallBootstrap")&&observed.running){await state();if(!recoveryOnly)observed.stakeBalance=await readCreationStakeBalance(ownCanister(),plan.nonce);}
         if(receipt.neuron_id&&(observed.state?.public_visibility_confirmed||(!observed.system.moduleHash&&receipt.sealed_witness))&&variant(observed.state?.phase)!=="Recovered"){observed.target=await target();if(!recoveryOnly)observed.report=await checkLive(await getService(),receipt.neuron_id);}}
       check();});},
     async prepareProvisioning(){return run(async check=>{guard();if(receipt.canister_id)throw Error("Controller already exists; reconcile/install that exact canister.");if(receipt.intents.some(i=>i.kind==="ConvertCycles"&&i.references.refund_block))throw Error("CMC refunded this original conversion. Reconcile/return its remaining ICP; do not fund or create a replacement under an ambiguous identity.");await preflight();const q=await quote();observed.quote=q;observed.quoteError=undefined;check();const a=actorFor("FundProvisioning"),sub=fundingSubaccount(plan.owner,plan.creation_id);
-      if(!confirmed("PayConversion")){const {generation,spentFees}=await financialGeneration("PayConversion",a.ledger);const amount=plan.funding_budget_e8s-spentFees-2n*q.fee;if(amount<=0n||amount*q.rate.xdr_permyriad_per_icp<plan.provision_cycles+3n*q.cyclesFee)throw Error("Reviewed conversion budget cannot cover provisioning at the current quote.");
-        const balance=await a.ledger.icrc1_balance_of(account());if(balance<amount+2n*q.fee)throw Error("User-owned provisioning account is underfunded.");check();
+      if(!confirmed("PayConversion")){const {generation,spentFees}=await financialGeneration("PayConversion",a.ledger);const cost=conversionCost(plan.provision_cycles,q,spentFees),capped=receipt.version===3,amount=capped?cost.amount:plan.funding_budget_e8s-spentFees-2n*q.fee;
+        if(cost.cumulative>plan.funding_budget_e8s)throw Error("The current quote exceeds your approved provisioning ceiling.");
+        const balance=await a.ledger.icrc1_balance_of(account());
+        if(balance<amount+2n*q.fee+(capped?plan.stake_e8s+2n*q.fee:0n))throw Error("Waiting for the full setup deposit at the current quote.");check();
         const args={from_subaccount:[sub],to:{owner:cmcId,subaccount:[principalSubaccount(plan.owner)]},fee:[q.fee],amount,memo:[Uint8Array.from([77,73,78,84,0,0,0,0])],created_at_time:[nanos()]};
         return paymentIntent("PayConversion",ICP_LEDGER_CANISTER_ID,args,creationArgumentTypes.transfer,async(check)=>{const result=(await dispatchFinancial("PayConversion",a.ledger,args,"icrc1_transfer",check)).value;const block=result.Ok??result.Err?.Duplicate?.duplicate_of;if(block===undefined)throw Error(JSON.stringify(result,(_,v)=>typeof v==="bigint"?String(v):v));await verifyPayment(block,args);return {block_id:String(block)};},`ICP source P/${bytesHex(sub)} → CMC/${bytesHex(principalSubaccount(plan.owner))}; amount ${amount} e8s; fee ${q.fee} e8s; reservation fee ${q.fee} e8s, prior attempt fees ${spentFees} e8s, generation ${generation}; maximum cumulative total ${plan.funding_budget_e8s} e8s.`,undefined,{fee:q.fee,generation,spentFees});}
       if(!confirmed("ConvertCycles")){const payment=confirmed("PayConversion"),original=IDL.decode([creationArgumentTypes.transfer],hexBytes(payment.argument))[0];await verifyPayment(BigInt(payment.references.block_id),original);check();
@@ -243,7 +324,10 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
         if(!c)throw Error("Creation has no recoverable canister ID. Retain the original identity, fee/refund references and unresolved outcome; do not create again.");
         receipt.canister_id=c.toText();receipt.creation_witness=proof.witness;await verifyC({empty:true});checkpointCreation(receipt,"ControllerCreated",{canister:c.toText(),witness:proof.witness.request_id});return {canister_id:c.toText(),block_id:String(r.Ok?.block_id??r.Err.Duplicate.duplicate_of)};},`Burn ${plan.provision_cycles} cycles plus current ledger fee ${q.cyclesFee}; create C with controllers exactly [${plan.owner}], zero compute/memory allocation and a 2,592,000 second freezing threshold. Additional atomic reservation fee ${q.cyclesFee}; reservation generation ${generation}; prior reservation fees ${spentFees} cycles.`,undefined,{fee:q.cyclesFee,generation,spentFees});
     });},
-    async dispatch({saved=false,confirmed:approved=false}={}){return run(async check=>{identity();const request=prepared;if(!request||request.intent.state!=="Prepared"||!saved||!approved||savedDigest!==receiptContentDigest(receipt))throw Error("Save this exact recovery intent and explicitly confirm its request before signing.");
+    async dispatch({saved=false,confirmed:approved=false,setup=false}={}){return run(async check=>{identity();const request=prepared;
+      const guided=setup&&receipt?.version===3&&["PayConversion","ConvertCycles","CreateCanister","PayStake"].includes(request?.intent.kind);
+      const exported=saved&&savedDigest===receiptContentDigest(receipt);
+      if(!request||request.intent.state!=="Prepared"||!approved||!guided&&!exported)throw Error("Save this exact recovery intent and explicitly confirm its request before signing.");
       guard(request.intent.id,{returnIcp:request.intent.kind==="ReturnIcp",recovery:["ReturnIcp","DisburseStake"].includes(request.intent.kind)});if(recoveryOnly)await state();
       validateCreationReceipt(JSON.parse(exportCreationReceipt(receipt)),bindings);
       if(!["ReturnIcp","DisburseStake"].includes(request.intent.kind))await preflight();check();if(request.intent.kind==="DisburseStake"){await state();await target();}if(request.intent.kind==="Uninstall")await readiness({quiescent:true,intentId:request.intent.id});if(request.intent.kind==="ClearControllers")await readiness({codeRemoved:true,intentId:request.intent.id});
@@ -251,21 +335,49 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
         if(fee!==request.nnsReview.reviewedFeeE8s)throw Error("Proposal fee changed; no submission occurred. Cancel the unsent request and review again.");
         const m=(await actor.list_neurons(listRequest(request.nnsReview.proposerManagerNeuronId))).full_neurons?.[0];
         if(!m||!(m.controller?.[0]?.toText()===plan.owner.toText()||m.hot_keys?.some(p=>p.toText()===plan.owner.toText()))||m.cached_neuron_stake_e8s-m.neuron_fees_e8s<fee||(request.intent.kind==="Registration"&&!registrationEligible(m,economics)))throw Error("Proposer authority or available stake changed before submission.");await state();await target();}
-      check();if(["PayConversion","ConvertCycles"].includes(request.intent.kind)){const current=await quote();if(current.rate.xdr_permyriad_per_icp!==request.reviewedQuote.rate||current.cyclesFee!==request.reviewedQuote.cyclesFee)throw Error("Conversion rate or cycles fee changed after review. No dispatch occurred; cancel the unsent review and review the original route again.");}
+      check();if(request.intent.kind==="PayConversion"||receipt.version!==3&&request.intent.kind==="ConvertCycles"){
+        const current=await quote();
+        if(guided&&request.intent.kind==="PayConversion"){
+          const cost=conversionCost(plan.provision_cycles,current,BigInt(request.intent.reviewed_prior_dispatch_fees));
+          if(cost.amount!==request.args.amount||cost.cumulative>plan.funding_budget_e8s||current.fee!==request.args.fee[0]){
+            settleCreationIntent(receipt,request.intent.id,"Rejected");prepared=undefined;observed.quote=current;
+            return {requote:true};
+          }
+        }else if(current.rate.xdr_permyriad_per_icp!==request.reviewedQuote.rate||current.cyclesFee!==request.reviewedQuote.cyclesFee)throw Error("Conversion rate or cycles fee changed after review. No dispatch occurred; cancel the unsent review and review the original route again.");
+      }
       if(request.intent.kind==="CreateCanister"&&await actorFor("FundProvisioning").cycles.icrc1_fee()!==BigInt(request.intent.reviewed_cycles_fee))throw Error("Cycles creation fee changed after review. No dispatch occurred.");
       check();if(["PayConversion","PayStake","ReturnIcp"].includes(request.intent.kind)){const fee=await actorFor("FundProvisioning").ledger.icrc1_fee();if(fee!==(request.intent.kind==="ReturnIcp"?request.args.fee.e8s:request.args.fee[0]))throw Error("Ledger fee changed. No dispatch occurred; retain the intent until explicitly cancelled before dispatch.");}
+      if(guided&&request.intent.kind==="PayStake"){
+        const ledger=actorFor("FundProvisioning").ledger,balance=await ledger.icrc1_balance_of(request.args.to);
+        if(balance+request.args.amount!==plan.stake_e8s){
+          settleCreationIntent(receipt,request.intent.id,"Rejected");prepared=undefined;observed.stakeBalance=balance;
+          return {requote:true};
+        }
+      }
       check();if(bytesHex(IDL.encode([request.type],[request.args]))!==request.intent.argument)throw Error("Exact reviewed arguments changed before dispatch. No write was sent.");
       if(request.intent.request_binding&&BigInt(request.intent.request_binding.request.ingress_expiry)<=nanos())throw Error("The reviewed request expired before signing; cancel this proven-unsent review and prepare a fresh attempt.");
-      request.intent.state="Unknown";prepared=undefined;notify();try{const references=await request.send(check);settleCreationIntent(receipt,request.intent.id,"Confirmed",references);check();
-        return references;}catch(error){if(error.knownRejected)settleCreationIntent(receipt,request.intent.id,"Rejected",error.references??{});throw Error(`${String(error?.message??error).slice(0,800)} Original intent ${request.intent.id} is retained for protocol reconciliation.`);}});},
+      backupDispatch=exported;
+      try{
+        await persist(true);check();
+        request.intent.state="Unknown";
+        try{await persist(true);}catch(error){request.intent.state="Prepared";throw error;}
+        prepared=undefined;notify();check();
+        try{const references=await request.send(check);settleCreationIntent(receipt,request.intent.id,"Confirmed",references);await persist(true);check();return references;}
+        catch(error){if(error.knownRejected)settleCreationIntent(receipt,request.intent.id,"Rejected",error.references??{});throw Error(`${String(error?.message??error).slice(0,800)} Original intent ${request.intent.id} is retained for protocol reconciliation.`);}
+      }finally{backupDispatch=false;}
+    });},
     discardPrepared(){identity();if(!prepared||prepared.intent.state!=="Prepared")throw Error("Only a request proven unsent in this browser can be cancelled locally.");settleCreationIntent(receipt,prepared.intent.id,"Rejected");prepared=undefined;notify();},
     async install(){return run(async check=>{guard();if(receipt.neuron_id||receipt.sealed_witness||receipt.checkpoints.some(c=>["Installed","CodeRemoved","Finalised"].includes(c.kind)))throw Error("This creation has already been installed or funded. Resume from current on-chain evidence; never reinstall removed code.");await preflight();await verifyCreationProvenance();await verifyC({empty:true});
       const management=actorFor("ManageBootstrap").management,initial=await management.canister_status({canister_id:ownCanister()});if(initial.version!==0n||initial.module_hash.length)throw Error("The empty canister is not an untouched, never-installed creation (version 0). An old receipt cannot authorise installation after code removal.");check();const response=await fetch(manifest.wasm_path,{credentials:"omit",cache:"no-store"});if(!response.ok)throw Error("Certified bootstrap asset is unavailable.");const wasm=new Uint8Array(await response.arrayBuffer());if(sha256Hex(wasm)!==bytesHex(boundModule())||wasm.length!==manifest.bytes)throw Error("Bootstrap asset checksum/size mismatch.");check();
-      await actorFor("ManageBootstrap").management.install_code({canister_id:ownCanister(),mode:{install:null},wasm_module:wasm,arg:encodeBootstrapPlan(plan),sender_canister_version:[]});check();const installedSystem=await verifyC({installed:true});check();observed.system=installedSystem;checkpointCreation(receipt,"Installed",{module:manifest.sha256});});},
+      await persist(true);check();await actorFor("ManageBootstrap").management.install_code({canister_id:ownCanister(),mode:{install:null},wasm_module:wasm,arg:encodeBootstrapPlan(plan),sender_canister_version:[]});check();const installedSystem=await verifyC({installed:true});check();observed.system=installedSystem;checkpointCreation(receipt,"Installed",{module:manifest.sha256});});},
     async prepareStakePayment(){return run(async check=>{guard();await verifyC({installed:true});const s=await state();if(variant(s.phase)!=="AwaitingStake"||s.neuron_id.length||confirmed("PayStake"))throw Error("An existing neuron or stake payment is already bound; no full replacement payment is permitted.");await preflight();const a=actorFor("FundProvisioning"),fee=await a.ledger.icrc1_fee(),sub=stakingSubaccount(ownCanister(),plan.nonce);
-      const existing=await a.ledger.icrc1_balance_of({owner:governance,subaccount:[sub]});if(existing!==0n)throw Error("Staking account already contains funds. Reconcile the exact balance; never send the full amount again.");check();
-      const {generation,spentFees}=await financialGeneration("PayStake",a.ledger);check();const args={from_subaccount:[fundingSubaccount(plan.owner,plan.creation_id)],to:{owner:governance,subaccount:[sub]},fee:[fee],amount:plan.stake_e8s,memo:[plan.creation_id],created_at_time:[nanos()]};
-      return paymentIntent("PayStake",ICP_LEDGER_CANISTER_ID,args,creationArgumentTypes.transfer,async(check)=>{const r=(await dispatchFinancial("PayStake",a.ledger,args,"icrc1_transfer",check)).value,block=r.Ok??r.Err?.Duplicate?.duplicate_of;if(block===undefined)throw Error("Stake transfer outcome is not confirmed.");await verifyPayment(block,args);return {block_id:String(block)};},`Transfer exactly ${plan.stake_e8s} e8s stake plus ${fee} e8s ledger fee from P's workflow account to Governance/${bytesHex(sub)}. Additional atomic reservation fee ${fee}; generation ${generation}; prior reservation fees ${spentFees} e8s.`,undefined,{fee,generation,spentFees});});},
+      const existing=await a.ledger.icrc1_balance_of({owner:governance,subaccount:[sub]});
+      const capped=receipt.version===3,amount=plan.stake_e8s-(capped?existing:0n);
+      if(amount<=0n||!capped&&existing!==0n)throw Error("Read the existing staking balance before sending another payment.");check();
+      if(capped&&await a.ledger.icrc1_balance_of(account())<amount+2n*fee)throw Error("The setup account needs more ICP before the stake can be sent.");
+      const {generation,spentFees}=await financialGeneration("PayStake",a.ledger);check();const args={from_subaccount:[fundingSubaccount(plan.owner,plan.creation_id)],to:{owner:governance,subaccount:[sub]},fee:[fee],amount,memo:[plan.creation_id],created_at_time:[nanos()]};
+      if(capped&&spentFees+2n*fee>2n*plan.icp_fee_e8s)throw Error("Stake transfer fees exceed the reviewed total. Confirm updated costs before funding.");
+      return paymentIntent("PayStake",ICP_LEDGER_CANISTER_ID,args,creationArgumentTypes.transfer,async(check)=>{const r=(await dispatchFinancial("PayStake",a.ledger,args,"icrc1_transfer",check)).value,block=r.Ok??r.Err?.Duplicate?.duplicate_of;if(block===undefined)throw Error("Stake transfer outcome is not confirmed.");await verifyPayment(block,args);return {block_id:String(block)};},`Transfer exactly ${amount} e8s stake plus ${fee} e8s ledger fee from P's workflow account to Governance/${bytesHex(sub)}. Additional atomic reservation fee ${fee}; generation ${generation}; prior reservation fees ${spentFees} e8s.`,undefined,{fee,generation,spentFees});});},
     async prepareReturnIcp(){return run(async check=>{guard(undefined,{returnIcp:true,recovery:true});if(recoveryOnly)await state();const ledger=actorFor("FundProvisioning").ledger,balance=await ledger.icrc1_balance_of(account()),fee=await ledger.icrc1_fee();if(balance<=fee)throw Error("No spendable workflow ICP remains above its actual ledger fee.");check();
       const args={from_subaccount:[fundingSubaccount(plan.owner,plan.creation_id)],to:plan.return_account,fee:{e8s:fee},amount:{e8s:balance-fee},memo:plan.nonce,created_at_time:[{timestamp_nanos:nanos()}]};
       return paymentIntent("ReturnIcp",ICP_LEDGER_CANISTER_ID,args,creationArgumentTypes.legacyTransfer,async()=>{const result=await ledger.transfer(args),block=result.Ok??result.Err?.TxDuplicate?.duplicate_of;if(block===undefined)throw Error("Workflow ICP return is unconfirmed; preserve the original identity.");
@@ -276,9 +388,11 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
       observed.disbursementReview={amount,fee:economics.transaction_fee_e8s};const args={revision:plan.revision,step:{Disburse:{expected_amount_e8s:amount,expected_fee_e8s:economics.transaction_fee_e8s}}};return makeIntent("DisburseStake",receipt.canister_id,args,creationArgumentTypes.bootstrapAdvance,async()=>{const result=unwrap(await actorFor("CallBootstrap").bootstrap.advance(args));
         const block=result.disbursement_block[0];if(variant(result.phase)!=="Recovered"||block===undefined)throw Error("Disbursement is unresolved; never resend it.");const b=await readLedgerBlock(block),op=b.transaction.operation[0]?.Transfer;
         if(!op||!same(op.from,legacyAccount(governance,stakingSubaccount(ownCanister(),plan.nonce)))||!same(op.to,plan.return_account)||op.amount.e8s!==amount||op.fee.e8s!==economics.transaction_fee_e8s)throw Error("Return amount/fee differs from the exact review; retain the original ledger block and investigate.");observed.state=result;checkpointCreation(receipt,"Recovery",{block:String(block),amount:String(amount)});return {block_id:String(block)};},`Disburse only dissolved neuron T=${receipt.neuron_id}, Governance staking account ${bytesHex(legacyAccount(governance,stakingSubaccount(ownCanister(),plan.nonce)))} to fixed ${bytesHex(plan.return_account)}. Reviewed return ${amount} e8s, Governance fee ${economics.transaction_fee_e8s} e8s. This returns no provisioning costs.`);});},
-    async advance(step,{confirmed:approved=false}={}){return run(async check=>{guard(undefined,{recovery:variant(step)==="StartDissolving"});if(recoveryOnly)await state();if(variant(step)==="Disburse")throw Error("Prepare, export and confirm the exact disbursement recovery intent first.");if(["CommitLock","StartDissolving"].includes(variant(step))&&!approved)throw Error("This lock/recovery action needs separate explicit consent.");await verifyC({installed:true});if(!["StartDissolving","ReconcileDisbursement"].includes(variant(step)))await preflight();check();
-      const s=unwrap(await actorFor("CallBootstrap").bootstrap.advance({revision:plan.revision,step}));check();bindState(s);
-      if(s.neuron_id.length&&s.public_visibility_confirmed)await target();checkpointCreation(receipt,variant(step)==="Claim"?"Claimed":variant(step)==="Seal"?"Sealed":variant(step)==="Disburse"?"Recovery":"Configured",{sequence:String(s.sequence),phase:variant(s.phase)});return s;});},
+    async advance(step,{confirmed:approved=false}={}){return run(async check=>{guard(undefined,{recovery:variant(step)==="StartDissolving"});if(recoveryOnly)await state();if(variant(step)==="Disburse")throw Error("Prepare, export and confirm the exact disbursement recovery intent first.");if(["CommitLock","StartDissolving"].includes(variant(step))&&!approved)throw Error("This lock/recovery action needs separate explicit consent.");await verifyC({installed:true});if(!["StartDissolving","ReconcileDisbursement"].includes(variant(step))&&!(variant(step)==="Claim"&&receipt.version===3&&receipt.neuron_id))await preflight();check();
+      await persist(true);check();
+      const s=unwrap(await actorFor("CallBootstrap").bootstrap.advance({revision:plan.revision,step}));bindState(s);await persist(true);check();
+      if(s.neuron_id.length&&s.public_visibility_confirmed)observed.target=await target();
+      checkpointCreation(receipt,variant(step)==="Claim"?"Claimed":variant(step)==="Seal"?"Sealed":variant(step)==="Disburse"?"Recovery":"Configured",{sequence:String(s.sequence),phase:variant(s.phase)});return s;});},
     async prepareNnsProposal(kind,proposerId){return run(async check=>{guard();if(!["Registration","Rehearsal"].includes(kind))throw Error("Unsupported creation proposal.");await preflight();const s=await state(),t=await target(),actor=await getNnsActor(),manager=BigInt(proposerId);
       if(s.version<2)throw Error("Upgrade this reviewed V1 bootstrap before reserving a new proposal with its original ingress request identity.");
       if(s.external_proposal?.length)throw Error("Reconcile the original reserved proposal and begin a fresh reviewed phase before another proposal fee.");

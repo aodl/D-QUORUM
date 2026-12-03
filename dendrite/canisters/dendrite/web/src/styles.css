@@ -506,3 +506,25 @@ table { width: 100%; border-collapse: collapse; }
 .creation-workflow :focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .creation-account { min-width: 0; }
 .creation-review { border: 1px solid currentColor; padding: 1rem; border-radius: .5rem; }
+.site-brand { white-space: nowrap; flex-shrink: 0; }
+.creation-workflow button { min-height: 2.75rem; }
+.creation-workflow .creation-card {
+  margin-block: 1rem;
+  padding: clamp(1rem, 4vw, 2rem);
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-medium);
+  background: var(--surface);
+}
+.creation-card h2, .creation-card p, .creation-card details { margin: 0; }
+.creation-card [role="status"]:empty { display: none; }
+.creation-card fieldset { min-width: 0; border: 1px solid var(--divider); }
+.creation-total { font-size: 1.6rem; font-weight: 700; }
+.creation-steps { display: flex; flex-wrap: wrap; gap: .4rem; padding: 0; list-style: none; color: var(--text-muted); }
+.creation-steps li { padding: .25rem .5rem; }
+.creation-steps [aria-current="step"] { border-radius: var(--radius-small); background: var(--surface-subtle); color: var(--accent); font-weight: 700; }
+.creation-saved { border-bottom: 1px solid var(--divider); padding-block: .75rem; }
+.creation-saved p { margin-bottom: .5rem; }
+@media (max-width: 36rem) {
+  .site-nav { flex-wrap: wrap; justify-content: flex-start; row-gap: .75rem; }
+  .creation-account code { display: block; margin-block: .25rem; }
+}

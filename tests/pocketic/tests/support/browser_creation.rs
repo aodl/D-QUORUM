@@ -516,6 +516,50 @@ pub fn coordinate(
     assert_eq!(pic.get_controllers(c), vec![p]);
     let system = pic.canister_status(c, Some(p)).unwrap();
     let installed_cycles = pic.cycle_balance(c);
+    if scenario == "creation-guided" {
+        assert_eq!(plan["version"], 3);
+        assert_eq!(receipt_id(&plan["plan"], "stake_e8s"), 100_000_000);
+        let nonce = receipt_id(&installed["plan"], "nonce");
+        let subaccount = l::staking_subaccount(c, nonce);
+        let contribution = 230_000u64;
+        let contribution_block = transfer_external(
+            pic,
+            l::Account {
+                owner: GOVERNANCE,
+                subaccount: Some(subaccount.clone()),
+            },
+            contribution,
+        );
+        publish(
+            directory,
+            "creation-stake-ready",
+            serde_json::json!({"block":contribution_block}),
+        );
+        let configured = signal(directory, "creation-configured", child);
+        let t = receipt_id(&configured, "neuron_id");
+        let n = public_neuron(pic, t);
+        assert_eq!(n.controller, Some(c));
+        assert_eq!(n.account, subaccount);
+        assert_eq!(n.cached_neuron_stake_e8s, 100_000_000);
+        assert!(n.hot_keys.is_empty());
+        let intents = configured["intents"].as_array().unwrap();
+        assert_eq!(intents.len(), 4);
+        let conversion = &intents[0];
+        assert_eq!(conversion["kind"], "PayConversion");
+        assert!(
+            receipt_id(conversion, "reviewed_amount_e8s") + 20_000
+                < receipt_id(&plan["plan"], "funding_budget_e8s")
+        );
+        let stake_payment = &intents[3];
+        assert_eq!(stake_payment["kind"], "PayStake");
+        assert_eq!(
+            receipt_id(stake_payment, "reviewed_amount_e8s"),
+            100_000_000 - contribution
+        );
+        assert!(intents.iter().all(|intent| intent["state"] == "Confirmed"));
+        publish(directory, "browser-complete", serde_json::json!({}));
+        return;
+    }
     if production {
         if let Ok(path) = std::env::var("DENDRITE_BOOTSTRAP_TEST_WASM") {
             assert_eq!(

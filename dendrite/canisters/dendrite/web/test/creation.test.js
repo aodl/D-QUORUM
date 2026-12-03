@@ -153,7 +153,7 @@ test("every recovery receipt operation rejects substituted money authority or te
 });
 test("receipt history limits and malformed provenance cannot damage an existing exportable checkpoint",()=>{
  const p=plan(),r=newCreationReceipt(p);checkpointCreation(r,'Plan',{review:true});const valid=exportCreationReceipt(r);
- for(const change of [v=>v.version=3,v=>v.plan_history={},v=>v.plan_history=Array(17).fill(v.plan),v=>v.proposed_plan={...v.plan,revision:'3'},v=>v.intents=Array(129).fill({}),v=>v.checkpoints=Array(129).fill(v.checkpoints[0]),v=>v.canister_id=P.toText(),v=>v.neuron_id='0',v=>v.neuron_id='600',v=>v.creation_witness={request:{},request_id:'00'.repeat(32),certificate:'00'}]){
+ for(const change of [v=>v.version=4,v=>v.plan_history={},v=>v.plan_history=Array(17).fill(v.plan),v=>v.proposed_plan={...v.plan,revision:'3'},v=>v.intents=Array(129).fill({}),v=>v.checkpoints=Array(129).fill(v.checkpoints[0]),v=>v.canister_id=P.toText(),v=>v.neuron_id='0',v=>v.neuron_id='600',v=>v.creation_witness={request:{},request_id:'00'.repeat(32),certificate:'00'}]){
   const bad=JSON.parse(valid);change(bad);assert.throws(()=>exportCreationReceipt(bad));
  }
  const old=r.checkpoints[0];r.checkpoints=Array(128).fill(old);const full=exportCreationReceipt(r);assert.throws(()=>checkpointCreation(r,'Plan',{overflow:true}),/history/);assert.equal(exportCreationReceipt(r),full);

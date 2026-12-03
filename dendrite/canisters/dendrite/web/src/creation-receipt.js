@@ -1,4 +1,5 @@
 import {financialAttemptKinds,validateDispatchReservation} from "./creation-financial-attempt.js";
+import {conversionCost} from "./creation-cost.js";
 import {Principal} from "@icp-sdk/core/principal";
 import {IDL} from "@icp-sdk/core/candid";
 import {parseCreationPlan,planJson,creationPlanDigest,validateCreationRevision,exactKeys,natString} from "./creation-plan.js";
@@ -45,8 +46,17 @@ function validateIntentArgument(intent,plan,receipt){
   if(intent.kind==="DisburseStake"&&(args.revision!==plan.revision||Object.keys(args.step)[0]!=="Disburse"||!receipt.neuron_id))throw Error("Receipt recovery cannot select another step, revision or unbound neuron.");
   if(["PayConversion","PayStake"].includes(intent.kind)){
     if(!eq(args.from_subaccount[0],bucket)||args.fee[0]!==((intent.attempt_version??1)===1?plan.icp_fee_e8s:BigInt(intent.reviewed_fee_e8s??-1))||args.created_at_time[0]!==((intent.attempt_version??1)===1?plan.nonce:BigInt(intent.created_at_time)))throw Error("Receipt payment source/fee/deduplication is not bound.");
-    if(intent.kind==="PayConversion"&&(args.to.owner.toText()!==CMC_CANISTER_ID||!eq(args.to.subaccount[0],principalSubaccount(plan.owner))||args.amount+args.fee[0]+((intent.attempt_version??1)===1?0n:args.fee[0]+BigInt(intent.reviewed_prior_dispatch_fees??-1))!==plan.funding_budget_e8s||!eq(args.memo[0],Uint8Array.of(77,73,78,84,0,0,0,0))))throw Error("Receipt conversion payment differs from its reviewed budget/account/memo.");
-    if(intent.kind==="PayStake"&&(!receipt.canister_id||args.to.owner.toText()!==NNS_GOVERNANCE_CANISTER_ID||!eq(args.to.subaccount[0],stakingSubaccount(receipt.canister_id,plan.nonce))||args.amount!==plan.stake_e8s||!eq(args.memo[0],plan.creation_id)))throw Error("Receipt stake payment differs from its bound Governance account/amount.");
+    if(intent.kind==="PayConversion"){
+      const prior=BigInt(intent.reviewed_prior_dispatch_fees??0);
+      const cost=receipt.version===3?conversionCost(plan.provision_cycles,{
+        rate:{xdr_permyriad_per_icp:natString(intent.reviewed_conversion_rate,{nonzero:true})},
+        fee:args.fee[0],cyclesFee:natString(intent.reviewed_cycles_fee),
+      },prior):undefined;
+      const validSpend=cost?args.amount===cost.amount&&cost.cumulative<=plan.funding_budget_e8s:
+        args.amount+args.fee[0]+((intent.attempt_version??1)===1?0n:args.fee[0]+BigInt(intent.reviewed_prior_dispatch_fees??-1))===plan.funding_budget_e8s;
+      if(!validSpend||args.to.owner.toText()!==CMC_CANISTER_ID||!eq(args.to.subaccount[0],principalSubaccount(plan.owner))||!eq(args.memo[0],Uint8Array.of(77,73,78,84,0,0,0,0)))throw Error("Receipt conversion payment differs from its reviewed budget/account/memo.");
+    }
+    if(intent.kind==="PayStake"&&(!receipt.canister_id||args.to.owner.toText()!==NNS_GOVERNANCE_CANISTER_ID||!eq(args.to.subaccount[0],stakingSubaccount(receipt.canister_id,plan.nonce))||(receipt.version===3?args.amount<=0n||args.amount>plan.stake_e8s:args.amount!==plan.stake_e8s)||!eq(args.memo[0],plan.creation_id)))throw Error("Receipt stake payment differs from its bound Governance account/amount.");
   }
   if(intent.kind==="ConvertCycles"&&(!eq(args.to_subaccount[0],bucket)||!eq(args.deposit_memo[0],plan.creation_id)))throw Error("Receipt conversion credit destination changed.");
   if(intent.kind==="ReturnIcp"&&(!eq(args.from_subaccount[0],bucket)||!eq(args.to,plan.return_account)||args.created_at_time.length!==1||args.memo!==plan.nonce||args.amount.e8s===0n))throw Error("Receipt return is not bound to the workflow's fixed recovery account.");
@@ -61,13 +71,13 @@ function validateIntentArgument(intent,plan,receipt){
     else if(action?.ManageNeuron?.neuron_id_or_subaccount[0]?.NeuronId?.id?.toString()!==receipt.neuron_id||Object.keys(action?.ManageNeuron?.command[0]??{})[0]!=="RefreshVotingPower"||!plan.managers.includes(args.neuron_id_or_subaccount[0]?.NeuronId?.id))throw Error("Receipt rehearsal is not the reviewed manager's benign proposal for T.");
   }
 }
-export function newCreationReceipt(plan) {
-  const receipt={version:2,bootstrap_witness:null,bootstrap_upgrade:null,plan:planJson(plan),plan_digest:creationPlanDigest(plan),plan_history:[],proposed_plan:null,funding_subaccount:bytesHex(fundingSubaccount(plan.owner,plan.creation_id)),
+export function newCreationReceipt(plan,{capped=false}={}) {
+  const receipt={version:capped?3:2,bootstrap_witness:null,bootstrap_upgrade:null,plan:planJson(plan),plan_digest:creationPlanDigest(plan),plan_history:[],proposed_plan:null,funding_subaccount:bytesHex(fundingSubaccount(plan.owner,plan.creation_id)),
     canister_id:null,neuron_id:null,intents:[],creation_witness:null,sealed_witness:null,checkpoints:[],checksum:""};
   receipt.checksum=checksum(receipt);return receipt;
 }
 export function validateCreationReceipt(receipt,bindings) {
-  exactKeys(receipt,receipt.version===1?legacyTopKeys:topKeys,"creation receipt");if(![1,2].includes(receipt.version))throw Error("Unsupported creation receipt version.");
+  exactKeys(receipt,receipt.version===1?legacyTopKeys:topKeys,"creation receipt");if(![1,2,3].includes(receipt.version))throw Error("Unsupported creation receipt version.");
   const plan=parseCreationPlan(receipt.plan,bindings);
   if(!Array.isArray(receipt.plan_history)||receipt.plan_history.length>16)throw Error("Creation revision history exceeds its bound.");
   const history=receipt.plan_history.map(p=>parseCreationPlan(p,bindings)),plans=[...history,plan];
@@ -87,7 +97,7 @@ export function validateCreationReceipt(receipt,bindings) {
     if(intent.argument_digest!==sha256Hex(hexBytes(intent.argument)))throw Error("Intent argument checksum mismatch.");
     const originalPlan=revisions.get(intent.plan_digest);if(!originalPlan)throw Error("Intent belongs to an unavailable reviewed plan revision.");validateIntentArgument(intent,originalPlan,receipt);
     natString(intent.created_at_time,{nonzero:true});
-    if(receipt.version===2){
+    if(receipt.version>=2){
       if(intent.request_binding!==null)validateCreationRequestBinding(intent.request_binding,{owner:originalPlan.owner,destination:intent.destination,methodName:intent.kind==="CreateCanister"?"create_canister":["Registration","Rehearsal"].includes(intent.kind)?"manage_neuron":"icrc1_transfer",argument:hexBytes(intent.argument)});
       if(intent.reservation_binding!==null){if(!intent.dispatch_reservation)throw Error("Reservation request has no exact approval.");validateCreationRequestBinding(intent.reservation_binding,{owner:originalPlan.owner,destination:intent.destination,methodName:"icrc2_approve",argument:hexBytes(intent.dispatch_reservation.argument)});}
       if(intent.attempt_version===2&&financialAttemptKinds.has(intent.kind))natString(intent.reviewed_prior_dispatch_fees);
@@ -97,7 +107,7 @@ export function validateCreationReceipt(receipt,bindings) {
     if(!intent.references||typeof intent.references!=="object"||Array.isArray(intent.references)||Object.keys(intent.references).some(k=>!referenceKeys.has(k)))throw Error("Unsupported transaction reference.");
     for(const [key,value] of Object.entries(intent.references))key==="canister_id"?canister(value):natString(value);
   }
-  if(receipt.version===2){witness(receipt.bootstrap_witness);if(receipt.bootstrap_upgrade!==null){const u=receipt.bootstrap_upgrade;exactKeys(u,["from_sha256","to_sha256","state"],"approved module migration");hexBytes(u.from_sha256,32);hexBytes(u.to_sha256,32);if(!receipt.canister_id||u.from_sha256!==bytesHex(plan.bootstrap_sha256)||u.from_sha256===u.to_sha256||!["Prepared","Unknown","Confirmed"].includes(u.state))throw Error("Invalid immutable historical module migration binding.");}}
+  if(receipt.version>=2){witness(receipt.bootstrap_witness);if(receipt.bootstrap_upgrade!==null){const u=receipt.bootstrap_upgrade;exactKeys(u,["from_sha256","to_sha256","state"],"approved module migration");hexBytes(u.from_sha256,32);hexBytes(u.to_sha256,32);if(!receipt.canister_id||u.from_sha256!==bytesHex(plan.bootstrap_sha256)||u.from_sha256===u.to_sha256||!["Prepared","Unknown","Confirmed"].includes(u.state))throw Error("Invalid immutable historical module migration binding.");}}
   witness(receipt.creation_witness);witness(receipt.sealed_witness);
   for(const c of receipt.checkpoints){exactKeys(c,["kind","observed_at","evidence_digest"],"creation checkpoint");
     if(!checkpointKinds.has(c.kind))throw Error("Unsupported creation checkpoint.");natString(c.observed_at,{nonzero:true});hexBytes(c.evidence_digest,32);}
@@ -120,11 +130,11 @@ export function importCreationReceipt(json,bindings) {
   if(receipt.bootstrap_upgrade?.state==="Prepared")receipt.bootstrap_upgrade.state="Unknown";
   receipt.checksum=checksum(receipt);return {receipt,plan};
 }
-export function addCreationIntent(receipt,{kind,destination,argument,createdAtTime,reservation=null,requestBinding=null,reservationBinding=null,reviewedFee=null,reviewedCyclesFee=null,priorDispatchFees=null,attemptVersion=2,id=bytesHex(crypto.getRandomValues(new Uint8Array(32)))}) {
+export function addCreationIntent(receipt,{kind,destination,argument,createdAtTime,reservation=null,requestBinding=null,reservationBinding=null,reviewedFee=null,reviewedCyclesFee=null,conversionRate=null,quoteTimestamp=null,priorDispatchFees=null,attemptVersion=2,id=bytesHex(crypto.getRandomValues(new Uint8Array(32)))}) {
   if(receipt.intents.some(i=>["Prepared","Unknown"].includes(i.state)&&!(kind==="ReturnIcp"&&i.kind==="CreateCanister"&&i.state==="Unknown")))throw Error("Resolve the original outstanding intent before another non-idempotent request.");
   if(!kinds.has(kind))throw Error("Unsupported creation operation.");
   const intent={attempt_version:attemptVersion,reply_witness:null,dispatch_reservation:reservation,request_binding:requestBinding,reservation_binding:reservationBinding,id,kind,plan_digest:receipt.plan_digest,destination:principal(destination),argument:bytesHex(argument),argument_digest:sha256Hex(argument),
-    created_at_time:BigInt(createdAtTime).toString(),state:"Prepared",references:{},reviewed_amount_e8s:null,reviewed_fee_e8s:reviewedFee===null?null:String(reviewedFee),reviewed_prior_dispatch_fees:priorDispatchFees===null?null:String(priorDispatchFees),reviewed_cycles_fee:reviewedCyclesFee===null?null:String(reviewedCyclesFee),reviewed_conversion_rate:null,reviewed_quote_timestamp:null};
+    created_at_time:BigInt(createdAtTime).toString(),state:"Prepared",references:{},reviewed_amount_e8s:null,reviewed_fee_e8s:reviewedFee===null?null:String(reviewedFee),reviewed_prior_dispatch_fees:priorDispatchFees===null?null:String(priorDispatchFees),reviewed_cycles_fee:reviewedCyclesFee===null?null:String(reviewedCyclesFee),reviewed_conversion_rate:conversionRate===null?null:String(conversionRate),reviewed_quote_timestamp:quoteTimestamp===null?null:String(quoteTimestamp)};
   receipt.intents.push(intent);receipt.checksum=checksum(receipt);try{exportCreationReceipt(receipt);}catch(error){receipt.intents.pop();receipt.checksum=checksum(receipt);throw error;}return intent;
 }
 export function settleCreationIntent(receipt,id,state,references={}) {

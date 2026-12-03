@@ -23,13 +23,13 @@ const owner=Ed25519KeyIdentity.generate().getPrincipal(),other=Ed25519KeyIdentit
 const cId="pi33i-pt777-77776-aaaaa-cai",bindings={origin:`http://${cId}.localhost:4943`,host:"http://127.0.0.1:4943",canisterId:cId,local:true};
 const input={profile:"RecoverableTest",managers:["11"],stakeIcp:"2",provisionIcp:"1",provisionCycles:"2000000000000"};
 const recordingWasm=Uint8Array.of(0,97,115,109,1,0,0,0);
-function fixture(shared,production=false){
+function fixture(shared,production=false,journal){
  globalThis.__DENDRITE_BOOTSTRAP_MANIFEST__={version:1,sha256:sha256Hex(recordingWasm),bytes:8,wasm_path:"/generated/bootstrap.test.wasm"};
  const state=shared??{certificates:new Map(),reservations:new Map(),approvalHashes:new Map(),principal:owner,expired:false,fee:10000n,balance:500000000n,transfers:[],mintCalls:[],mintEffects:0,rate:50000n,rateTimestamp:null,economicsReads:0,barrierAt:null,lostPayment:false,lostMint:false,blocks:new Map(),barrier:null};
  if(production){const id='hp4av-oiaaa-aaaar-qcaha-cai';state.bindings={local:false,canisterId:id,origin:`https://${id}.icp0.io`,host:'https://icp-api.io'};state.modules=Object.fromEntries(Object.entries(REVIEWED_MAINNET_PROTOCOL.modules).map(([id,entry])=>[id,entry.installed_gzip_sha256]));}
  const activeBindings=state.bindings??bindings;
  const moduleHash=id=>state.modules?.[id]??CREATION_PROTOCOL_PINS.modules[id];
- const gov={get_network_economics_parameters:async()=>{state.economicsReads++;if(state.barrier&&(state.barrierAt===null||state.economicsReads===state.barrierAt))await state.barrier;return {voting_power_economics:[],neuron_minimum_stake_e8s:100000000n,transaction_fee_e8s:state.fee,reject_cost_e8s:100000000n,neuron_management_fee_per_proposal_e8s:1000000n};},
+ const gov={get_network_economics_parameters:async()=>{state.economicsReads++;if(state.barrier&&(state.barrierAt===null||state.economicsReads===state.barrierAt))await state.barrier;return {voting_power_economics:[],neuron_minimum_stake_e8s:state.minimum??100000000n,transaction_fee_e8s:state.fee,reject_cost_e8s:100000000n,neuron_management_fee_per_proposal_e8s:1000000n};},
   list_neurons:async()=>({full_neurons:[{id:[{id:11n}],controller:[owner],hot_keys:[],visibility:[2],followees:[]}],total_pages_available:[1n]}),
   get_neuron_info:async id=>({Ok:{id:[{id}],visibility:[2],retrieved_at_timestamp_seconds:BigInt(Math.floor(Date.now()/1000)),known_neuron_data:[{name:"Existing genuine manager"}]}})};
  const ledger={icrc2_allowance:async args=>({allowance:state.reservations.get(bytesHex(args.spender.subaccount[0]))??0n,expires_at:[]}),
@@ -42,8 +42,8 @@ function fixture(shared,production=false){
  const actors={ledger,cmc:{get_icp_xdr_conversion_rate:async()=>({data:{timestamp_seconds:state.rateTimestamp??BigInt(Math.floor(Date.now()/1000)),xdr_permyriad_per_icp:state.rate}}),
   notify_mint_cycles:async args=>{state.mintCalls.push(args);if(state.mintEffects===0)state.mintEffects++;if(state.lostMint)throw Error("recording fault: mint committed and reply lost");return {Ok:{block_index:8n,minted:4999500000000n,balance:4999500000000n}};}},
   cycles:{icrc1_fee:async()=>100000000n,icrc1_balance_of:async()=>4999500000000n}};
- const controller=createCreationController({bindings:activeBindings,getSession:()=>({principal:state.principal,validate(){if(state.expired)throw Error("expired identity");}}),getNnsActor:async()=>gov,getService:async()=>({controller_observation:async()=>({Err:{InvalidNeuronId:"neuron ID must be non-zero"}})}),
-  transport:{financialWithWitness:async(actor,method,args,binding)=>{
+ const controller=createCreationController({bindings:activeBindings,journal,getSession:()=>({principal:state.principal,validate(){if(state.expired)throw Error("expired identity");}}),getNnsActor:async()=>gov,getService:async()=>({controller_observation:async()=>({Err:{InvalidNeuronId:"neuron ID must be non-zero"}})}),
+  transport:{provisioningReader:()=>({icpFee:ledger.icrc1_fee,quote:actors.cmc.get_icp_xdr_conversion_rate,cyclesFee:actors.cycles.icrc1_fee,fundingBalance:ledger.icrc1_balance_of}),financialWithWitness:async(actor,method,args,binding)=>{
     const type=method==='icrc2_approve'?creationArgumentTypes.approve:creationArgumentTypes.transfer,value=await actor[method](args),request=binding?.request??{request_type:'call',canister_id:'ryjl3-tyaaa-aaaaa-aaaba-cai',method_name:method,arg:bytesHex(IDL.encode([type],[args])),sender:owner.toText(),ingress_expiry:String(BigInt(Date.now()+300000)*1000000n),nonce:null};
     const errors={BadFee:IDL.Record({expected_fee:IDL.Nat}),InsufficientFunds:IDL.Record({balance:IDL.Nat}),TooOld:IDL.Null,CreatedInFuture:IDL.Record({ledger_time:IDL.Nat64}),Duplicate:IDL.Record({duplicate_of:IDL.Nat}),AllowanceChanged:IDL.Record({current_allowance:IDL.Nat}),Expired:IDL.Record({ledger_time:IDL.Nat64}),GenericError:IDL.Record({error_code:IDL.Nat,message:IDL.Text}),TemporarilyUnavailable:IDL.Null};
     const reply=IDL.encode([IDL.Variant({Ok:IDL.Nat,Err:IDL.Variant(errors)})],[value]),certificate=bytesHex(recordingCertificate(undefined,state.certificates.size+1));state.certificates.set(certificate,reply);state.certificateModules??=new Map();state.certificateModules.set(certificate,state.witnessModule??moduleHash('ryjl3-tyaaa-aaaaa-aaaba-cai'));
@@ -53,6 +53,70 @@ function fixture(shared,production=false){
  return {controller,state,actors,gov};
 }
 async function prepare(f){await f.controller.review(input);await f.controller.connect("FundProvisioning");await f.controller.prepareProvisioning();}
+const guidedInput={profile:"RecoverableTest",managers:["11"]};
+test("new plans use the current minimum and keep unused provisioning cap in the setup account",async()=>{
+ const f=fixture();f.state.minimum=130000000n;f.state.rate=49999n;
+ await f.controller.review(guidedInput);assert.equal(f.controller.plan.stake_e8s,130000000n);
+ assert.equal(f.controller.receipt.version,3);
+ await f.controller.connect("FundProvisioning");
+ const provision=(2000300000000n+49998n)/49999n;
+ const total=provision+130000000n+40000n;
+ f.state.balance=total-1n;
+ await assert.rejects(()=>f.controller.prepareProvisioning(),/full setup deposit/);
+ assert.equal(f.state.transfers.length,0);
+ f.state.balance=total+777n;
+ await f.controller.prepareProvisioning();
+ assert.equal(f.controller.prepared.args.amount,provision);
+ assert.ok(provision+20000n<f.controller.plan.funding_budget_e8s);
+ await f.controller.dispatch({setup:true,confirmed:true});
+ assert.equal(f.state.balance,130020777n);
+ const saved=f.controller.export(),reopened=fixture(f.state);
+ await reopened.controller.import(saved);
+ assert.equal(reopened.controller.receipt.intents[0].state,"Confirmed");
+ assert.equal(reopened.controller.receipt.intents[0].argument,f.controller.receipt.intents[0].argument);
+});
+test("changed quotes inside the ceiling replace only proven unsent preparation",async()=>{
+ const f=fixture();await f.controller.review(guidedInput);await f.controller.connect("FundProvisioning");
+ await f.controller.prepareProvisioning();const first=f.controller.prepared.intent.id;
+ f.state.rate=49000n;
+ assert.deepEqual(await f.controller.dispatch({setup:true,confirmed:true}),{requote:true});
+ assert.equal(f.controller.receipt.intents[0].state,"Rejected");
+ assert.equal(f.state.approvalHashes.size,0);
+ await f.controller.prepareProvisioning();assert.notEqual(f.controller.prepared.intent.id,first);
+ await f.controller.dispatch({setup:true,confirmed:true});assert.equal(f.state.transfers.length,1);
+});
+test("reviewing a changed network minimum preserves the original funded account",async()=>{
+ const f=fixture();await f.controller.review(guidedInput);
+ const id=f.controller.receipt.plan.creation_id,address=f.controller.fundingAccount();
+ f.state.minimum=150000000n;f.state.rate=45000n;
+ await f.controller.refresh();assert.equal(f.controller.observed.minimumChanged,true);
+ await f.controller.reviewUpdatedCosts();
+ assert.equal(f.controller.plan.stake_e8s,150000000n);
+ assert.equal(f.controller.observed.minimumChanged,false);
+ assert.equal(f.controller.receipt.plan.creation_id,id);
+ assert.deepEqual(f.controller.fundingAccount(),address);
+ assert.equal(f.state.transfers.length,0);
+});
+test("journal is durable before dispatch, after reservation, and when settlement is learned",async()=>{
+ const snapshots=[];let denied=false;
+ const journal={list:async()=>[],save:async(_owner,_id,json,revision)=>{
+  const r=JSON.parse(json),attempt=r.intents[0];
+  if(denied&&attempt?.state==="Unknown")throw Error("storage denied");
+  snapshots.push({state:attempt?.state,reservation:attempt?.dispatch_reservation?.block_id,nonce:attempt?.request_binding?.request_id,transfers:f.state.transfers.length});
+  return (revision??0)+1;
+ }};
+ const f=fixture(undefined,false,journal);await f.controller.review(guidedInput);await f.controller.connect("FundProvisioning");await f.controller.prepareProvisioning();
+ denied=true;
+ await assert.rejects(()=>f.controller.dispatch({setup:true,confirmed:true}),/Browser storage/);
+ assert.equal(f.controller.prepared.intent.state,"Prepared");
+ assert.equal(f.state.approvalHashes.size,0);
+ denied=false;
+ const id=f.controller.prepared.intent.request_binding.request_id;
+ await f.controller.dispatch({setup:true,confirmed:true});
+ assert.ok(snapshots.some(s=>s.state==="Unknown"&&s.reservation===null&&s.nonce===id&&s.transfers===0));
+ assert.ok(snapshots.some(s=>s.state==="Unknown"&&s.reservation==="100"&&s.nonce===id&&s.transfers===0));
+ assert.equal(snapshots.at(-1).state,"Confirmed");
+});
 test("money dispatch requires exact saved intent plus explicit confirmation",async()=>{
  const f=fixture();await prepare(f);await assert.rejects(()=>f.controller.dispatch({saved:true,confirmed:true}),/Save/);assert.equal(f.state.transfers.length,0);
  f.controller.export();await assert.rejects(()=>f.controller.dispatch({saved:false,confirmed:true}),/Save/);assert.equal(f.state.transfers.length,0);

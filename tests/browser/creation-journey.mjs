@@ -2,14 +2,16 @@ import {advanceCreationBrowserClocks,installCreationPageClock} from './creation-
 // Real compiled UI only. Public receipts/IDs cross the coordinator boundary;
 // Only synthetic native passkeys live in private fixture memory; application
 // signing keys, delegations and authentication responses remain in Chrome.
-import {mkdir,readdir,readFile,stat} from 'node:fs/promises';
+import {mkdir,readdir,readFile,stat,writeFile} from 'node:fs/promises';
 import {IDL} from '../../dendrite/node_modules/@icp-sdk/core/lib/esm/candid/index.js';
+import {Principal} from '../../dendrite/node_modules/@icp-sdk/core/lib/esm/principal/index.js';
 import {creationArgumentTypes} from '../../dendrite/canisters/dendrite/web/src/creation-protocol.js';
 import {hexBytes} from '../../dendrite/canisters/dendrite/web/src/creation-accounts.js';
-import {exportCreationReceipt} from '../../dendrite/canisters/dendrite/web/src/creation-receipt.js';
+import {createCreationPlan} from '../../dendrite/canisters/dendrite/web/src/creation-plan.js';
+import {exportCreationReceipt,newCreationReceipt} from '../../dendrite/canisters/dendrite/web/src/creation-receipt.js';
 
 export async function creationJourney({scenario,browser,authenticate,click,pause,writeEvidence,waitSignal,directory,origin,denied,reauthenticatePage}){
- const production=scenario==='creation-production',user=await authenticate(0),participants=[user];
+ const production=scenario==='creation-production',guided=scenario==='creation-guided',user=await authenticate(0),participants=[user];
  if(production)for(let index=1;index<5;index++)participants.push(await authenticate(index));
  let page=user.page;
  page.on('response',response=>{if(response.status()>=400)console.error(JSON.stringify({phase:'creation HTTP failure',url:response.url(),status:response.status()}));});
@@ -23,7 +25,8 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   for(let i=0;i<200;i++){for(const n of(await readdir(receipts)).filter(n=>n.endsWith('.json'))){const file=`${receipts}/${n}`;if((await stat(file)).mtimeMs!==previous.get(n)){try{const json=await readFile(file,'utf8'),value=JSON.parse(json);return {file,json,value};}catch{}}}await pause(50);}throw Error('Actual receipt download did not complete');}
  async function signPrepared({holdController=false,holdProposal=false,holdRegistration=false,loseProposal=false,losePayment=false}={}){const saved=await save();await page.click('[name=creation-intent-saved]');if(holdController||holdProposal||holdRegistration||loseProposal||losePayment)await page.evaluate(async mode=>{globalThis.fixtureMutationFault=await import('/generated/mutation-fault-probe.js');fixtureMutationFault.arm(mode);},losePayment?'losePayment':holdController?'holdController':loseProposal?'lose':'hold');if(await page.$('[name=creation-request-confirmed]')){await page.click('[name=creation-request-confirmed]');await press('Sign exact creation request');}else{await page.click('[name=confirmation]');await press('Submit exact reviewed request');}if(holdRegistration){await page.waitForFunction(()=>fixtureMutationFault.state().held,{timeout:90000});await writeEvidence(`${directory}/creation-registration-reserved.json`,JSON.stringify({canister:saved.value.canister_id,neuron:saved.value.neuron_id}));await waitSignal('creation-registration-name-conflicted');await page.evaluate(()=>fixtureMutationFault.release());}if(holdProposal){await page.waitForFunction(()=>fixtureMutationFault.state().held,{timeout:90000});await writeEvidence(`${directory}/creation-rehearsal-fee-held.json`,JSON.stringify({canister:saved.value.canister_id,neuron:saved.value.neuron_id}));await waitSignal('creation-rehearsal-fee-raised');await page.evaluate(()=>fixtureMutationFault.release());}if(holdController){await page.waitForFunction(()=>fixtureMutationFault.state().held,{timeout:90000});await writeEvidence(`${directory}/creation-controller-removal-held.json`,JSON.stringify({canister:saved.value.canister_id,neuron:saved.value.neuron_id}));await waitSignal('creation-final-dust-injected');await page.evaluate(()=>fixtureMutationFault.release());}await idle();return saved;}
  async function reauthenticate(label,participant=user){
-  const profile={'Consent to funding capability':'FundProvisioning','Consent to controller management capability':'ManageBootstrap','Consent to exact bootstrap capability':'CallBootstrap'}[label];
+  const profile={'Consent to funding capability':'FundProvisioning','Consent to controller management capability':'ManageBootstrap','Consent to exact bootstrap capability':'CallBootstrap',
+   'Continue with Internet Identity to fund setup':'FundProvisioning','Continue with Internet Identity to install the controller':'ManageBootstrap','Continue with Internet Identity to configure the neuron':'CallBootstrap'}[label];
   await reauthenticatePage(page,participant,label,{profile});
  }
  async function renewParticipants(clock,saved,{all=false}={}){
@@ -31,7 +34,7 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   const renewed=all?participants:[user];
   for(const participant of renewed){page=participant.page;await page.reload({waitUntil:'domcontentloaded'});
    await reauthenticate('Sign in with Internet Identity',participant);}
-  page=user.page;await page.evaluate(()=>location.hash='#/resume');await page.waitForSelector('[name=creation-receipt]');await(await page.$('[name=creation-receipt]')).uploadFile(saved.file);await idle();await capabilities();await refresh();
+  page=user.page;await resume(saved);await capabilities();await refresh();
   return {...observation,credentials_renewed:true,renewed_principals:renewed.map(p=>p.principal),principals:participants.map(p=>p.principal)};
  }
  async function capabilities(){
@@ -43,9 +46,66 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
    const exists=await page.$$eval('button',(els,label)=>els.some(el=>el.textContent.trim()===label),label);if(exists)await reauthenticate(label);
   }}
  async function refresh(){await press('Refresh independent chain evidence');await idle();}
+ async function resume(saved){
+  await page.evaluate(()=>location.hash='#/resume');
+  const open=await page.waitForSelector('.creation-workflow h1');
+  await page.waitForFunction(el=>el.isConnected&&el.textContent==='My creations'||!!document.querySelector('[name=creation-receipt]'),{},open);
+  if(await page.$eval('.creation-workflow',el=>el.textContent.includes('Looking for saved creations')))await page.waitForFunction(()=>!document.querySelector('.creation-workflow').textContent.includes('Looking for saved creations'));
+  if(await page.$$eval('button',buttons=>buttons.some(b=>b.textContent==='Open creation')))await press('Open creation');
+  else {await page.waitForSelector('[name=creation-receipt]');await(await page.$('[name=creation-receipt]')).uploadFile(saved.file);}
+  await idle();
+ }
+ if(guided){
+  async function visible(label,keyboard=false){
+   const selector=await page.waitForFunction(label=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label&&b.getClientRects().length&&!b.disabled),{timeout:90000},label);
+   const button=selector.asElement();
+   if(keyboard){await button.focus();await page.keyboard.press('Enter');}else await button.click();
+  }
+  async function heading(text){await page.waitForFunction(text=>[...document.querySelectorAll('.creation-card h2')].some(h=>h.textContent===text),{timeout:90000},text);}
+  await page.evaluate(()=>location.hash='#/create');
+  await page.waitForFunction(()=>document.querySelector('[name=manager-choice]')?.value==='11',{timeout:60000});
+  await visible('Continue to cost review',true);await heading('Review setup costs');await idle();
+  await page.screenshot({path:`${directory}/creation-guided-desktop.png`});
+  const original=await save();
+  if(original.value.version!==3||original.value.plan.stake_e8s!=='100000000')throw Error('Guided creation failed to bind the fixture minimum');
+  await visible('Approve test setup');await heading('Add funds for setup');
+  await page.setViewport({width:390,height:844});
+  await page.screenshot({path:`${directory}/creation-guided-mobile.png`});
+  if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('The guided funding screen overflows at 390 pixels');
+  await writeEvidence(`${directory}/creation-plan.json`,original.json);
+  await waitSignal('creation-funding-ready');
+  await page.reload({waitUntil:'domcontentloaded'});await reauthenticate('Sign in with Internet Identity');
+  await page.evaluate(()=>location.hash='#/resume');await visible('Open creation',true);await heading('Review setup costs');
+  await visible('Approve test setup');
+  await reauthenticate('Continue with Internet Identity to fund setup');
+  await reauthenticate('Continue with Internet Identity to install the controller');
+  const installed=await save();await writeEvidence(`${directory}/creation-controller-installed.json`,installed.json);
+  await waitSignal('creation-stake-ready');
+  await reauthenticate('Continue with Internet Identity to configure the neuron');
+  await heading('Your test Dendrite is ready');await idle();
+  const ready=await save();
+  if(ready.value.plan.creation_id!==original.value.plan.creation_id)throw Error('Reopening changed the original creation ID');
+  await writeEvidence(`${directory}/creation-configured.json`,ready.json);
+  await page.screenshot({path:`${directory}/creation-guided-ready.png`});
+  await waitSignal('browser-complete');
+  await writeEvidence(`${directory}/creation-guided-summary.json`,JSON.stringify({keyboard:true,resumed:true,authenticationPrompts:5,creation:ready.value.plan.creation_id,canister:ready.value.canister_id,neuron:ready.value.neuron_id,deniedOrigins:denied}));
+  return;
+ }
  await page.bringToFront();console.error(JSON.stringify({phase:'creation route and profile'}));await page.evaluate(()=>location.hash='#/create');await page.waitForSelector('[name=creation-profile]');await page.select('[name=creation-profile]',production?'ProductionCandidate':'RecoverableTest');
- await fill('managers',fixture.managers.join(','));if(production){await fill('delegates',`4=${fixture.managers.slice(0,3).join(',')}`);await fill('name','Local creation candidate');await fill('description','Provisional per-neuron controller; creator retains recoverable authority until separate finalisation.');}
- await press('Review creation plan');await idle();let saved=await save();await writeEvidence(`${directory}/creation-plan.json`,JSON.stringify(saved.value));const fundingClock=await waitSignal('creation-funding-ready');
+ if(production){
+  // This lane keeps the exact-request and long-delay regression on a V2 recovery file.
+  // The ordinary setup journey above uses only visible controls to create its V3 plan.
+  const url=new URL(origin),canisterId=url.hostname.split('.')[0];
+  const assets=await page.evaluate(()=>fetch('/asset-manifest.json').then(r=>r.json()));
+  const manifest=await page.evaluate(path=>fetch(path).then(r=>r.json()),assets["bootstrap-manifest.json"]);
+  const plan=createCreationPlan({profile:'ProductionCandidate',managers:fixture.managers.map(String),stakeIcp:'2',provisionIcp:'1',provisionCycles:'2000000000000',ledgerFeeE8s:10000n,committedTopics:[4],delegates:{4:fixture.managers.slice(0,3).map(String)},defaultNeuronId:'18422777432977120264',metadata:{name:'Local creation candidate',description:'Provisional per-neuron controller; creator retains recoverable authority until separate finalisation.',links:[]}},Principal.fromText(user.principal),{origin,host:`http://127.0.0.1:${url.port}`,canisterId,local:true},manifest);
+  const file=`${directory}/production-legacy-plan.json`;await writeFile(file,exportCreationReceipt(newCreationReceipt(plan)));
+  await resume({file});
+ }else{
+  await fill('managers',fixture.managers.join(','));
+  await press('Review creation plan');await idle();
+ }
+ let saved=await save();await writeEvidence(`${directory}/creation-plan.json`,JSON.stringify(saved.value));const fundingClock=await waitSignal('creation-funding-ready');
  if(production)await renewParticipants(fundingClock,saved);await capabilities();await refresh();
  for(let i=0;i<3;i++){await press('Review next provisioning request');await idle();await signPrepared();if(production&&i===1){saved=await save();await writeEvidence(`${directory}/creation-converted-before-first-create.json`,JSON.stringify(saved.value));const clock=await waitSignal('creation-first-create-clock');await renewParticipants(clock,saved);}}
  await reauthenticate('Consent to controller management capability');await refresh();await press('Install the pinned bootstrap (install only)');await idle();
@@ -54,7 +114,7 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
  // Actual application heap and credentials are discarded. Only the downloaded
  // non-secret receipt is restored; this does not pretend to restart hardware.
  await page.reload({waitUntil:'domcontentloaded'});await page.waitForSelector('button');await reauthenticate('Sign in with Internet Identity');
- await page.evaluate(()=>location.hash='#/resume');await page.waitForSelector('[name=creation-receipt]');await(await page.$('[name=creation-receipt]')).uploadFile(saved.file);await idle();await capabilities();await refresh();
+ await resume(saved);await capabilities();await refresh();
  if(!production){
   const before=saved.value;
   await page.$eval('[name=creation-upgrade-review]',el=>{for(let d=el.parentElement;d;d=d.parentElement)if(d.tagName==='DETAILS'&&!d.open)d.querySelector('summary')?.click();});
@@ -74,7 +134,7 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   // spending while the original payment remains uncertain.
   const ownerPage=page,nextPage=new Promise(resolve=>ownerPage.once('popup',resolve));
   await ownerPage.evaluate(()=>window.open('about:blank','dendrite-creation-second-recovery'));page=await nextPage;await installCreationPageClock(page);await page.goto(origin,{waitUntil:'domcontentloaded'});await page.waitForSelector('button');await reauthenticate('Sign in with Internet Identity');
-  await page.evaluate(()=>location.hash='#/resume');await page.waitForSelector('[name=creation-receipt]');await(await page.$('[name=creation-receipt]')).uploadFile(saved.file);await idle();await capabilities();await refresh();
+  await resume(saved);await capabilities();await refresh();
   if(await page.$$eval('button',els=>els.some(el=>/Review optional payment|Review next provisioning request|Sign exact creation request/.test(el.textContent))))throw Error('A second tab gained replacement payment authority');
   const second=(await save()).value.intents.at(-1);if(second.id!==original.id||second.request_binding.request_id!==original.request_binding.request_id||second.state!=='Unknown')throw Error('Second tab replaced the original payment identity');
   const secondaryPage=page;page=ownerPage;

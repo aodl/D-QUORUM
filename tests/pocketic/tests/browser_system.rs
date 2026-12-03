@@ -486,6 +486,12 @@ fn real_ii_recoverable_creation_and_ledger_recovery() {
 }
 
 #[test]
+#[ignore = "creation_browser signed guided creation and browser journal journey"]
+fn real_ii_guided_creation_and_resume() {
+    browser_world("creation-guided");
+}
+
+#[test]
 #[ignore = "creation_browser signed real-II registration-first finalisation journey"]
 fn real_ii_production_creation_finalisation_and_subsequent_management() {
     browser_world("creation-production");

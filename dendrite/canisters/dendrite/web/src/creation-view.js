@@ -3,6 +3,8 @@ import {element} from "./dom.js";
 import {exactValue,renderExactNnsReview} from "./control-panel.js";
 import {formatE8s} from "./transaction.js";
 import {planJson} from "./creation-plan.js";
+import {TOPIC_LABELS} from "./compliance-view.js";
+import {conversionCost} from "./creation-cost.js";
 
 const kind=value=>Object.keys(value??{})[0];
 const field=(label,name,value="",type="text")=>{const wrap=element("label",label),input=document.createElement("input");input.name=name;input.type=type;if(type==="checkbox")input.checked=value===true;else input.value=value;wrap.append(input);return {wrap,input};};
@@ -11,11 +13,14 @@ const section=(label)=>{const root=document.createElement("section");root.append
 const details=(label,body)=>{const root=document.createElement("details");root.append(element("summary",label),body);return root;};
 const ids=text=>text.split(",").map(s=>s.trim()).filter(Boolean);
 
-export function createCreationView({controller,copyText=()=>{},signedIn=()=>false}){
+export function createCreationView({controller,copyText=()=>{},signedIn=()=>false,route=()=>"create",isCurrent=()=>true,owner=()=>undefined}){
   let root,error,copied,proofInput="",typedC="",typedT="",riskConfirmed=false,confirmationStage,editing=false;
+  let discovery,catalogue,managerId="",idFallback=false,savedCreations,lookupFor,approved=false,working=false,progress,poll;
+  let productionManagers=[],productionTopics=[],productionDelegates={};
+  const openDetails=new Set();
   const draft={profile:"RecoverableTest",managers:"",stakeIcp:"2",provisionIcp:"1",provisionCycles:"2000000000000",committedTopics:"4",delegates:"",defaultNeuronId:"18422777432977120264",name:"",description:"",links:"",returnAccount:""};
   const c=controller;
-  const act=operation=>async()=>{error=undefined;try{await operation();}catch(e){error=String(e?.message??e).slice(0,1500);}render(root);};
+  const act=operation=>async()=>{error=undefined;try{await operation();}catch(e){error=String(e?.message??e).replace(/Consent to (FundProvisioning|ManageBootstrap|CallBootstrap) first\./,"Continue with Internet Identity to authorise setup.").slice(0,1500);}render(root);if(error)root.querySelector?.('[role="alert"]')?.focus();};
   function button(label,operation){const b=element("button",label);b.type="button";b.disabled=c.busy;b.addEventListener("click",act(operation));return b;}
   function checkpoint(){return button("Save creation receipt",()=>{download(c.export(),`dendrite-creation-${c.receipt.plan.creation_id}.json`);});}
   function copyValue(label,value){const box=element("div",undefined,"creation-account");box.append(element("p",label),element("code",value),button(`Copy ${label}`,async()=>{await copyText(value);copied=label;}));return box;}
@@ -23,8 +28,9 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
   function importPanel(){const box=section("Resume creation"),file=document.createElement("input");file.type="file";file.accept="application/json,.json";file.name="creation-receipt";file.setAttribute("aria-label","Import creation receipt");
     const limited=field(" Recovery only: I retain sole P control of the approved installed C and need fixed-account recovery of its already claimed public neuron. This resume path offers no provisioning, plan edits or finalisation; P still has normal canister-controller authority.","creation-recovery-only",false,"checkbox");
     file.addEventListener("change",act(async()=>{if(!file.files?.length)return;if(file.files[0].size>524288)throw Error("Receipt exceeds its size bound.");const json=await file.files[0].text();if(limited.input.checked)await c.import(json,{recoveryOnly:true,confirmed:true});else await c.import(json);}));
-    box.append(element("p","Import a non-secret creation receipt, then authenticate as its original II application principal P. Imported JSON grants no signing or controller authority. Historical proof retains its original authenticated request window; recovery-only resume uses fresh code/controller, replicated plan and Governance binding checks without granting teardown authority."),limited.wrap,file);return box;}
+    box.append(element("p","Use a recovery file from this creation and sign in as its original creator."),file,details("Recovery-only options",limited.wrap));return box;}
   function teamVotePanel(){if(!c.teamVote)return document.createElement("div");const box=section("Independent manager creation vote"),file=document.createElement("input");file.type="file";file.accept="application/json,.json";file.name="creation-team-receipt";
+    file.setAttribute("aria-label","Import creator receipt for a manager vote");
     file.addEventListener("change",act(async()=>{if(!file.files?.length)return;if(file.files[0].size>524288)throw Error("Receipt exceeds its size bound.");await c.teamVote.import(await file.files[0].text());}));
     box.append(element("p","Use your own II identity and manager authority. The creator receipt proves an exact provisional creation proposal; it grants no owner authority. Individual ballots remain caller-filtered. Execution proves the recorded electorate reached quorum, not uninterrupted historical membership."),file);
     if(c.teamVote.imported){const manager=field("Your existing manager neuron ID","creation-team-manager");box.append(manager.wrap,button("Review exact creation Yes vote",()=>c.teamVote.prepare(manager.input.value)));}
@@ -46,6 +52,271 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
       const input={...draft,managers:ids(draft.managers),committedTopics:ids(draft.committedTopics).map(Number),delegates,metadata:production?{name:draft.name,description:draft.description,links:ids(draft.links)}:null};
       if(editing){await c.reviewRevision(input);editing=false;}else await c.review(input);
     })();});return form;}
+  function selectField(label,name,choices,value,change){
+    const wrap=element("label",label),input=document.createElement("select");
+    input.name=name;
+    for(const [value,text] of choices){const option=element("option",text);option.value=value;input.append(option);}
+    input.value=value;
+    input.addEventListener("change",()=>{change(input.value);render(root);});
+    wrap.append(input);
+    return wrap;
+  }
+  function primary(label,action){
+    const control=button(label,action);
+    control.className="button-primary";
+    return control;
+  }
+  function guidedForm(){
+    const form=element("form",undefined,"creation-card"),production=draft.profile==="ProductionCandidate";
+    if(!editing)form.append(selectField("Creation type","creation-profile",[["RecoverableTest","Recoverable test"],["ProductionCandidate","Production candidate"]],draft.profile,value=>{draft.profile=value;}));
+    form.append(element("p",production?"Production requires 5–15 known managers, a two-year lock, public registration, and manager approval before finalisation.":"Your test stays recoverable. Once you start dissolution, withdrawing the stake takes seven days."));
+    if(!signedIn()){form.append(element("p","Sign in with Internet Identity to find your manager neurons."));return form;}
+    const known=discovery?.managers??[],choices=known.map(m=>[m.id,`${m.name} · ${m.id}`]);
+    if(!discovery)form.append(element("p","Looking for your eligible managers…","status"));
+    if(discovery&&!discovery.complete)form.append(element("p","Manager discovery is incomplete. Enter a manager ID if you do not see yours."));
+    if(production){
+      const names=new Map([...(catalogue??[]),...known].map(m=>[m.id,m.name]));
+      const selectable=[...names].map(([id,name])=>[id,`${name} · ${id}`]);
+      form.append(selectField("Add a known manager","production-manager",[["","Choose a manager"],...selectable.filter(([id])=>!productionManagers.includes(id))],"",value=>{if(value&&productionManagers.length<15)productionManagers.push(value);}));
+      const manual=field("Manager neuron ID","production-manager-id");
+      form.append(manual.wrap,button("Add manager by ID",()=>{if(!/^[1-9][0-9]{0,19}$/.test(manual.input.value))throw Error("Enter a canonical manager neuron ID.");if(!productionManagers.includes(manual.input.value)&&productionManagers.length<15)productionManagers.push(manual.input.value);}));
+      const selected=element("ul");
+      for(const id of productionManagers){
+        const item=element("li",names.get(id)??id);
+        item.append(button(`Remove ${names.get(id)??id}`,()=>{productionManagers=productionManagers.filter(m=>m!==id);for(const topic of productionTopics)productionDelegates[topic]=(productionDelegates[topic]??[]).filter(m=>m!==id);}));
+        selected.append(item);
+      }
+      if(productionManagers.length)form.append(selected);
+      const topics=new Map([...TOPIC_LABELS].filter(([topic])=>topic>1));
+      form.append(selectField("Add a committed topic","add-topic",[["","Choose a topic"],...[...topics].filter(([t])=>!productionTopics.includes(t)).map(([t,n])=>[String(t),n])],"",value=>{if(value)productionTopics.push(Number(value));}));
+      for(const topic of productionTopics){
+        const group=element("fieldset");
+        group.append(element("legend",`${topics.get(topic)} delegates`));
+        for(const id of productionManagers){
+          const available=productionDelegates[topic]??[];
+          const f=field(names.get(id)??id,`delegate-${topic}-${id}`,available.includes(id),"checkbox");
+          f.input.addEventListener("change",()=>{productionDelegates[topic]=f.input.checked?[...available,id]:available.filter(m=>m!==id);render(root);});
+          group.append(f.wrap);
+        }
+        group.append(button(`Remove ${topics.get(topic)}`,()=>{productionTopics=productionTopics.filter(t=>t!==topic);delete productionDelegates[topic];}));
+        form.append(group);
+      }
+      form.append(selectField("Default for other topics","defaultNeuronId",[["2947465672511369","Alpha vote"],["18363645821499695760","Omega vote"],["18422777432977120264","Omega reject"]],draft.defaultNeuronId,value=>{draft.defaultNeuronId=value;}));
+      for(const [label,name] of [["Known neuron name","name"],["Description","description"],["Links (HTTPS, comma separated)","links"]]){
+        const f=field(label,name,draft[name]);f.input.addEventListener("input",()=>{draft[name]=f.input.value;});form.append(f.wrap);
+      }
+    }else if(choices.length&&!idFallback){
+      form.append(selectField("Manager","manager-choice",[["","Choose a manager"],...choices],managerId,id=>{managerId=id;}),button("Enter a manager ID",()=>{idFallback=true;managerId="";}));
+    }else{
+      const manual=field("Existing manager neuron ID","manager-id",managerId);
+      manual.input.addEventListener("input",()=>{managerId=manual.input.value;});form.append(manual.wrap);
+      if(choices.length)form.append(button("Choose from your managers",()=>{idFallback=false;managerId="";}));
+    }
+    const destination=field("ICP wallet account identifier","creation-return-address",draft.returnAccount);
+    destination.input.addEventListener("input",()=>{draft.returnAccount=destination.input.value;});
+    const returnOptions=element("div");
+    returnOptions.append(element("p","By default, withdrawals go to the ICP account for this Dendrite sign-in. To use a wallet you already control, enter its ICP account identifier."),destination.wrap);
+    if(!editing)form.append(details("Choose a different withdrawal account",returnOptions));
+    const proceed=element("button",editing?"Review changes":"Continue to cost review","button-primary");
+    proceed.disabled=c.busy;
+    form.append(feedback(),proceed);
+    form.addEventListener("submit",event=>{
+      event.preventDefault();
+      void act(async()=>{
+        if(production&&productionTopics.some(t=>(productionDelegates[t]?.length??0)<3))throw Error("Select at least three distinct delegates for each committed topic.");
+        const inputs={profile:draft.profile,managers:production?productionManagers:[managerId],committedTopics:productionTopics,delegates:productionDelegates,defaultNeuronId:draft.defaultNeuronId,returnAccount:draft.returnAccount,metadata:production?{name:draft.name,description:draft.description,links:ids(draft.links)}:null};
+        if(editing){
+          await c.reviewRevision({...inputs,stakeIcp:draft.stakeIcp,provisionIcp:draft.provisionIcp,provisionCycles:draft.provisionCycles});
+          editing=false;
+        }else await c.review(inputs);
+      })();
+    });
+    if(editing)form.append(button("Cancel editing",()=>{editing=false;}));
+    return form;
+  }
+  function feedback(){
+    const message=element("p",error??progress??"",error?"error":"status");
+    message.setAttribute("role",error?"alert":"status");
+    if(error)message.tabIndex=-1;
+    return message;
+  }
+  function setupCosts(){
+    const q=c.observed.quote,p=c.plan;
+    if(!q||q.cyclesOnly)return undefined;
+    const cost=conversionCost(p.provision_cycles,q);
+    return {...cost,fee:q.fee,total:p.stake_e8s+cost.current+2n*q.fee,maximum:p.stake_e8s+p.funding_budget_e8s+2n*q.fee};
+  }
+  function nextSetup(){
+    const r=c.receipt,o=c.observed,p=c.plan,cost=setupCosts();
+    if(c.prepared)return ["Dispatch",null];
+    if(r.intents.some(i=>i.state==="Unknown"||i.state==="Prepared"))return ["Interrupted",null];
+    if(!r.canister_id){
+      if(!r.intents.some(i=>i.kind==="PayConversion"&&i.state==="Confirmed")){
+        if(o.minimumChanged)return ["QuoteChanged",null];
+        if(!cost||o.fundingBalance===undefined)return ["Refresh",null];
+        if(cost.cumulative>p.funding_budget_e8s)return ["QuoteChanged",null];
+        if(o.fundingBalance<cost.total)return ["Funding",null];
+      }
+      if(!c.hasCapability("FundProvisioning"))return ["FundProvisioning",null];
+      return ["Provision",()=>c.prepareProvisioning()];
+    }
+    if(!c.hasCapability("ManageBootstrap"))return ["ManageBootstrap",null];
+    if(!o.system)return ["Refresh",null];
+    if(!o.system.moduleHash)return ["Install",()=>c.install()];
+    if(o.stopped)return ["Stopped",null];
+    if(!c.hasCapability("CallBootstrap"))return ["CallBootstrap",null];
+    if(!o.state)return ["Refresh",null];
+    const state=kind(o.state.phase),pending=kind(o.state.pending[0]?.step);
+    if(pending&&!["Claim","Configure"].includes(pending))return ["Interrupted",null];
+    if(state==="AwaitingStake"){
+      if(o.stakeBalance===undefined)return ["Refresh",null];
+      if(o.stakeBalance>=p.stake_e8s)return ["Claim",()=>c.advance({Claim:null})];
+      if(r.intents.some(i=>i.kind==="PayStake"&&i.state==="Confirmed"))return ["StakeFunding",null];
+      if(!c.hasCapability("FundProvisioning"))return ["FundProvisioning",null];
+      if(o.fundingBalance<p.stake_e8s-o.stakeBalance+2n*(o.fee??p.icp_fee_e8s))return ["Funding",null];
+      return ["PayStake",()=>c.prepareStakePayment()];
+    }
+    if(state==="Configuring")return ["Configure",()=>c.advance({Configure:null})];
+    return [state,null];
+  }
+  async function driveSetup(){
+    if(working)return;
+    working=true;
+    try{
+      for(let i=0;i<62&&isCurrent()&&signedIn()&&approved;i++){
+        let [step,run]=nextSetup();
+        if(step==="Refresh"){await c.refresh();[step,run]=nextSetup();}
+        if(step==="Dispatch"){
+          if(c.journalError)return;
+          await c.dispatch({setup:true,confirmed:true});await c.refresh();continue;
+        }
+        if(!run)return;
+        progress={Provision:"Preparing your controller",Install:"Installing your controller",PayStake:"Preparing neuron stake",Claim:"Claiming your neuron",Configure:"Configuring your neuron"}[step];
+        await run();
+        if(!c.prepared&&step!=="Configure")await c.refresh();
+      }
+    }finally{working=false;progress=undefined;}
+  }
+  function connectSetup(profile){
+    if(profile==="FundProvisioning"&&c.hasCapability(profile))return c.refresh().then(driveSetup);
+    return c.connect(profile).then(()=>c.refresh()).then(driveSetup);
+  }
+  function monitor(){
+    if(poll||!isCurrent()||!signedIn()||!approved||working||error)return;
+    const [step]=nextSetup();
+    if(!["Funding","StakeFunding","QuoteChanged"].includes(step))return;
+    poll=setTimeout(async()=>{
+      poll=undefined;
+      if(!isCurrent()||!signedIn()||!approved||c.busy)return;
+      await act(async()=>{await c.refresh();await driveSetup();})();
+    },8000);
+  }
+  function guidedWorkflow(){
+    const r=c.receipt,p=c.plan,o=c.observed,test=kind(p.profile)==="RecoverableTest",cost=setupCosts(),[step]=nextSetup();
+    const phase=kind(o.state?.phase);
+    const done=["RecoverableTestReady","Recovering","Recovered"].includes(phase)&&test;
+    const index=done?3:approved||r.intents.length||r.canister_id?2:1;
+    const steps=element("ol",undefined,"creation-steps");
+    (test?["Set up","Review","Create","Ready"]:["Set up","Review","Create","Register","Finalise"]).forEach((name,i)=>{
+      const li=element("li",name);
+      if(i===index)li.setAttribute("aria-current","step");
+      steps.append(li);
+    });
+    const box=element("section",undefined,"creation-card"),managerNames=o.preflight?.managers.map(m=>m.scalar.known_neuron_data?.[0]?.name??String(m.id))??p.managers.map(String);
+    if(done){
+      const title=phase==="Recovered"?"Stake returned":phase==="Recovering"?"Stake withdrawal":"Your test Dendrite is ready";
+      box.append(element("h2",title),element("p",`Neuron ${r.neuron_id} · Managed by ${managerNames.join(", ")}`));
+      const link=element("a","View neuron");link.href=`#/neuron/${r.neuron_id}`;
+      box.append(link);
+      const address=c.stakingAccount();
+      if(address&&phase==="RecoverableTestReady"){
+        const contribution=copyValue("staking address",address.legacy);
+        contribution.append(button("Check stake balance",()=>c.refresh()));
+        box.append(details("Add stake",contribution));
+      }
+      if(phase==="RecoverableTestReady"){
+        if(o.stakeBalance>o.target?.cached_neuron_stake_e8s)box.append(button("Refresh contributed stake",async()=>{await c.advance({Claim:null});await c.refresh();}));
+        const recoveryAction=element("div");
+        recoveryAction.append(element("p","Starting dissolution begins the seven-day withdrawal period."),primary("Start dissolution",async()=>{await c.advance({StartDissolving:null},{confirmed:true});await c.refresh();}));
+        box.append(details("Finish testing",recoveryAction));
+      }else if(phase==="Recovering"){
+        const unlock=o.target?.dissolve_state?.[0]?.WhenDissolvedTimestampSeconds;
+        if(unlock!==undefined){
+          box.append(element("p",`Withdrawal available ${new Date(Number(unlock)*1000).toLocaleString()}.`));
+          if(o.stakeBalance>o.target?.cached_neuron_stake_e8s)box.append(primary("Refresh contributed stake",async()=>{await c.advance({Claim:null});await c.refresh();}));
+          else if(unlock<=BigInt(Math.floor(Date.now()/1000)))box.append(primary("Review stake return",()=>c.prepareStakeDisbursement()));
+          else box.append(primary("Check withdrawal status",()=>c.refresh()));
+        }
+      }else box.append(element("p",`ICP Ledger block ${o.state.disbursement_block[0]}.`));
+      if(c.prepared)box.append(exactRequest());
+    }else if(index===1){
+      box.append(element("h2","Review setup costs"),element("p",`Manager: ${managerNames.join(", ")}`));
+      if(cost){
+        box.append(element("p",`${formatE8s(cost.total)} ICP estimated total`,"creation-total"),element("p",`${formatE8s(p.stake_e8s)} ICP becomes neuron stake. ${test?"The stake can be withdrawn seven days after you start dissolution.":"Production has a two-year lock."}`),
+          details("Cost details",element("p",`Provisioning conversion ${formatE8s(cost.amount)} ICP. Setup ledger fees ${formatE8s(4n*cost.fee)} ICP. Maximum setup outlay ${formatE8s(cost.maximum)} ICP before your wallet’s transfer fee. Unspent ICP stays in the setup account. Withdrawal account ${r.plan.return_account}.`)),
+          primary(test?"Approve test setup":"Approve candidate setup",async()=>{approved=true;await c.refresh();await driveSetup();}));
+      }else box.append(primary("Refresh setup costs",()=>c.refresh()));
+    }else if(step==="Funding"){
+      const remaining=(r.canister_id?p.stake_e8s-(o.stakeBalance??0n)+2n*(o.fee??p.icp_fee_e8s):cost?.total??0n)-(o.fundingBalance??0n),address=c.fundingAccount();
+      box.append(element("h2","Add funds for setup"),element("p",`Send ${formatE8s(remaining>0n?remaining:0n)} ICP. Dendrite checks this account automatically.`),copyValue("setup address",address.legacy),details("Other wallet formats",copyValue("account and subaccount",`${address.owner} / ${address.subaccount}`)));
+    }else if(step==="StakeFunding"){
+      box.append(element("h2","Waiting for neuron stake"),element("p",`${formatE8s(p.stake_e8s-o.stakeBalance)} ICP still needed in the staking account.`),copyValue("staking address",c.stakingAccount().legacy));
+    }else if(step==="QuoteChanged"){
+      box.append(element("h2","Setup costs changed"),element("p",o.minimumChanged?"Governance changed the minimum stake. Review the updated amount before continuing.":`The current price is above your approved provisioning ceiling of ${formatE8s(p.funding_budget_e8s)} ICP.`));
+      if(!r.intents.length)box.append(primary("Review updated costs",async()=>{await c.reviewUpdatedCosts();approved=false;}));
+    }else if(step==="Interrupted"){
+      const pending=r.intents.find(i=>i.state==="Unknown"||i.state==="Prepared");
+      box.append(element("h2","Checking an interrupted creation"),element("p","Dendrite will check the original request before continuing."));
+      if(["PayConversion","PayStake","CreateCanister","ConvertCycles"].includes(pending?.kind)){
+        const checkOriginal=async()=>{
+          if(!c.hasCapability("FundProvisioning"))await c.connect("FundProvisioning");
+          if(pending.kind==="ConvertCycles")await c.reconcileConversion();
+          else{
+            try{await c.readOriginalFinancialReply();}
+            catch(error){
+              if(!["PayConversion","PayStake"].includes(pending.kind)||pending.references.history_start===undefined)throw error;
+              await c.searchOriginalPayment();
+              if(pending.state==="Unknown")throw Error("The original payment is still unconfirmed. Continue the search to inspect more ledger history.");
+            }
+          }
+          await c.refresh();
+        };
+        box.append(primary(c.hasCapability("FundProvisioning")?"Check original request":"Sign in to check the original request",checkOriginal));
+      }
+    }else if(step==="Dispatch"&&c.journalError&&!c.journalError.staleJournal){
+      box.append(element("h2","Back up your creation"),element("p","Browser storage is unavailable. Download the recovery file before signing this request."),
+        primary("Download recovery file and continue",async()=>{await checkpointBackup();await c.dispatch({setup:true,saved:true,confirmed:true});await c.refresh();await driveSetup();}));
+    }else{
+      const scopes={FundProvisioning:"Continue with Internet Identity to fund setup",ManageBootstrap:"Continue with Internet Identity to install the controller",CallBootstrap:"Continue with Internet Identity to configure the neuron"};
+      box.append(element("h2",working?"Creating your Dendrite":"Continue creation"));
+      if(scopes[step])box.append(primary(scopes[step],()=>{approved=true;return connectSetup(step);}));
+      else if(step==="Stopped")box.append(primary("Start the verified controller",()=>c.startInstalled()));
+      else if(!working)box.append(primary("Resume setup",async()=>{approved=true;await c.refresh();await driveSetup();}));
+    }
+    box.append(feedback());
+    monitor();
+    const technical=element("div");
+    technical.append(checkpoint(),capabilities(),details("Reviewed plan",element("pre",JSON.stringify(planJson(p),null,2))),recovery());
+    if(o.fundingBalance!==undefined)technical.append(element("p",`Setup balance ${formatE8s(o.fundingBalance)} ICP. Fixed return account ${r.plan.return_account}.`));
+    return [steps,box,details("Technical details",technical)];
+  }
+  function checkpointBackup(){
+    download(c.export(),`dendrite-creation-${c.receipt.plan.creation_id}.json`);
+  }
+  function resumePanel(){
+    const box=element("section",undefined,"creation-card");
+    if(!signedIn())box.append(element("p","Sign in to see the creations saved in this browser."));
+    else if(!savedCreations)box.append(element("p","Looking for saved creations…","status"));
+    else if(!savedCreations.length)box.append(element("p","There are no saved creations for this Dendrite account."));
+    else for(const row of savedCreations){
+      const item=element("div",undefined,"creation-saved");
+      item.append(element("p",`${row.plan.profile==="RecoverableTest"?"Recoverable test":"Production candidate"} · ${row.neuron?`Neuron ${row.neuron}`:row.canister?"Controller created":"Setup in progress"}`),
+        primary("Open creation",async()=>{approved=false;await c.import(row.json,{stored:row,recoveryOnly:row.recoveryOnly,confirmed:row.recoveryOnly});await c.refresh();}));
+      box.append(item);
+    }
+    box.append(feedback(),details("Import a recovery file",importPanel()),details("Vote as an independent manager",teamVotePanel()));
+    return box;
+  }
   function exactRequest(){const pending=c.prepared,box=section("Review the exact next request");box.className="creation-review";
     box.append(element("p",pending.details),element("p",`Destination: ${pending.intent.destination}. Argument SHA-256: ${pending.intent.argument_digest}. Recovery intent: ${pending.intent.id}.`),details("Exact typed request",element("pre",exactValue(pending.args))),checkpoint());
     if(pending.reservationArgs)box.append(element("p","Before this financial call, a bounded ICRC-2 compare-and-set reservation pays the separately reviewed Ledger fee. The exact fixed marker owner, subaccount and below-fee allowance are shown below; this grants no usable spending credential. Only a newly successful reservation permits this browser to dispatch the exact payment; duplicate/lost replies require reconciliation."),details("Exact atomic dispatch reservation",element("pre",exactValue(pending.reservationArgs))));
@@ -84,7 +355,8 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     if(c.receipt.neuron_id&&c.observed.system?.moduleHash){const consent=field(" I consent to starting dissolution and waiting the actual remaining lock; this does not refund spent cycles","creation-dissolution-consent",false,"checkbox");
       box.append(consent.wrap,button("Start reviewed recovery dissolution",()=>c.advance({StartDissolving:null},{confirmed:consent.input.checked})),button("Review dissolved stake disbursement",()=>c.prepareStakeDisbursement()));
       box.append(element("p",`Stake can return only to ${c.receipt.plan.return_account}, after the pinned protocol allows disbursement and its fees. A two-year lock cannot be shortened. Preserve C and its control while waiting.`));}
-    if(c.observed.state&&!c.receipt.sealed_witness&&!c.receipt.proposed_plan)box.append(button("Review plan changes",()=>{const p=c.plan,m=p.metadata[0];Object.assign(draft,{profile:kind(p.profile),managers:p.managers.join(","),stakeIcp:formatE8s(p.stake_e8s),provisionIcp:formatE8s(p.funding_budget_e8s),provisionCycles:String(p.provision_cycles),returnAccount:c.receipt.plan.return_account,committedTopics:p.committed_topics.join(","),delegates:p.following.filter(f=>p.committed_topics.includes(f.topic)).map(f=>`${f.topic}=${f.followees.join(",")}`).join("\n"),defaultNeuronId:String(p.following.find(f=>f.topic!==1&&!p.committed_topics.includes(f.topic))?.followees[0]??draft.defaultNeuronId),name:m?.name??"",description:m?.description??"",links:m?.links.join(",")??""});editing=true;}));
+    if(c.observed.state&&!c.receipt.sealed_witness&&!c.receipt.proposed_plan)box.append(button("Review plan changes",()=>{const p=c.plan,m=p.metadata[0];Object.assign(draft,{profile:kind(p.profile),managers:p.managers.join(","),stakeIcp:formatE8s(p.stake_e8s),provisionIcp:formatE8s(p.funding_budget_e8s),provisionCycles:String(p.provision_cycles),returnAccount:c.receipt.plan.return_account,committedTopics:p.committed_topics.join(","),delegates:p.following.filter(f=>p.committed_topics.includes(f.topic)).map(f=>`${f.topic}=${f.followees.join(",")}`).join("\n"),defaultNeuronId:String(p.following.find(f=>f.topic!==1&&!p.committed_topics.includes(f.topic))?.followees[0]??draft.defaultNeuronId),name:m?.name??"",description:m?.description??"",links:m?.links.join(",")??""});
+      productionManagers=p.managers.map(String);productionTopics=[...p.committed_topics];productionDelegates=Object.fromEntries(p.following.filter(f=>p.committed_topics.includes(f.topic)).map(f=>[f.topic,f.followees.map(String)]));managerId=String(p.managers[0]);editing=true;}));
     if(c.observed.state?.pending.length&&!c.receipt.sealed_witness&&c.observed.system?.moduleHash){const upgrade=field(" I saved the original intent and approve upgrading only this same approved module, preserving its stable checkpoint","creation-upgrade-consent",false,"checkbox");box.append(upgrade.wrap,button("Recover interrupted bootstrap with the same approved code",()=>c.recoverUpgrade({confirmed:upgrade.input.checked})),element("p","An upgrade cannot undo an outgoing Governance effect. It restores a trapped execution guard only after the replica permits upgrading; the original pending effect must then be reconciled. Unknown or removed code is never reinstalled."));}
     if(c.receipt.sealed_witness&&c.observed.system?.moduleHash){const unseal=field(" I consent to unsealing this exact controller before code removal, invalidating finalisation readiness","creation-unseal-consent",false,"checkbox");box.append(unseal.wrap,button("Restore the recoverable configuration path",()=>c.unseal({confirmed:unseal.input.checked})));}
     if(c.observed.proposal)box.append(details("Observed proposal (read only)",element("pre",exactValue(c.observed.proposal))));
@@ -117,12 +389,52 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
       if(kind(c.plan.profile)==="ProductionCandidate")box.append(button("Verify executed quorum and seal finalisation",()=>c.seal(BigInt(proposal.input.value))));}
     if(phase==="Sealed"&&kind(c.plan.profile)==="ProductionCandidate")box.append(element("p","Ready to finalise requires the last fresh evaluator and manager checks. Export the sealed receipt before stopping C. There are two separate irreversible confirmations."),checkpoint(),irreversible());
     return box;}
-  function render(container){if(!container)return;root=container;root.replaceChildren();root.className="creation-workflow";root.setAttribute("aria-busy",String(c.busy));root.append(element("h1","Create a Dendrite"),element("p","Plan → Provision controller → Fund stake → Configure → Registration → Ready to finalise → Code removed → Finalised"));
+  function render(container){
+    const focused=container?.contains?.(document.activeElement)?document.activeElement:undefined;
+    renderContent(container);
+    if(!container)return;
+    for(const panel of container.querySelectorAll?.("details")??[]){
+      const label=panel.querySelector("summary")?.textContent;
+      panel.open=openDetails.has(label);
+      panel.addEventListener("toggle",()=>{if(panel.isConnected){if(panel.open)openDetails.add(label);else openDetails.delete(label);}});
+    }
+    if(focused){
+      const replacement=[...container.querySelectorAll("input, select, textarea, button, summary")].find(node=>node.tagName===focused.tagName&&(focused.name?node.name===focused.name:node.textContent===focused.textContent));
+      (replacement?.disabled?undefined:replacement)?.focus({preventScroll:true});
+    }
+  }
+  function renderContent(container){if(!container)return;root=container;root.replaceChildren();root.className="creation-workflow";root.setAttribute("aria-busy",String(c.busy));
+    const resume=route()==="resume",principal=owner(),current=principal??signedIn();
+    if(lookupFor!==current){lookupFor=current;discovery=undefined;catalogue=undefined;savedCreations=undefined;managerId="";approved=false;}
+    if(signedIn()&&resume&&savedCreations===undefined&&c.savedCreations){
+      savedCreations=null;
+      void c.savedCreations().then(rows=>{if(lookupFor===current){savedCreations=rows;if(isCurrent())render(root);}},()=>{if(lookupFor===current){savedCreations=[];error="Saved creations are unavailable. You can import a recovery file.";if(isCurrent())render(root);}});
+    }
+    if(!resume&&!c.plan&&signedIn()&&discovery===undefined&&c.discoverManagers){
+      discovery=null;
+      void c.discoverManagers().then(result=>{if(lookupFor===current){discovery=result;if(result.complete&&result.managers.length===1&&!idFallback&&!managerId)managerId=result.managers[0].id;if(isCurrent())render(root);}},()=>{if(lookupFor===current){discovery={complete:false};if(isCurrent())render(root);}});
+    }
+    if((!resume&&!c.plan||editing)&&signedIn()&&draft.profile==="ProductionCandidate"&&catalogue===undefined&&c.knownManagers){
+      catalogue=null;
+      void c.knownManagers().then(rows=>{if(lookupFor===current){catalogue=rows;if(isCurrent())render(root);}},()=>{if(lookupFor===current){catalogue=[];if(isCurrent())render(root);}});
+    }
+    root.append(element("h1",resume?"My creations":"Create a Dendrite"));
+    if(principal&&c.plan&&c.receipt.plan.owner!==principal){root.append(resumePanel());return;}
+    if(!c.plan&&resume){root.append(resumePanel());return;}
+    if(!c.plan&&c.discoverManagers){root.append(guidedForm());return;}
+    if(c.receipt?.version===3&&!signedIn()){
+      root.append(element("p","Sign in as the creator to open this saved creation."));return;
+    }
+    if(c.receipt?.version===3&&!editing&&!c.recoveryOnly&&!c.receipt.proposed_plan&&!c.receipt.bootstrap_upgrade
+      &&(kind(c.plan.profile)==="RecoverableTest"||[undefined,"AwaitingStake","Configuring"].includes(kind(c.observed.state?.phase)))
+      &&!c.receipt.sealed_witness){
+      root.append(...guidedWorkflow());return;
+    }
     if(error){const message=element("p",error,"error");message.setAttribute("role","alert");root.append(message);}
     if(copied){const message=element("p",`Copied ${copied}.`,"status");message.setAttribute("role","status");root.append(message);}
     if(!signedIn())root.append(element("p","Sign in above to establish your stable II application principal P. Browsing never starts a payment or signature prompt."));
     if(!c.plan){root.append(planForm(),importPanel(),teamVotePanel());return;}
-    if(editing){root.append(element("p","Review a new revision for this same creation. Profile, creator, recovery account, provisioning budget and canister/neuron bindings remain fixed. Existing stake locks cannot be shortened."),planForm());return;}
+    if(editing){root.append(element("p","Review changes to this creation’s manager or governance settings."),c.receipt.version===3?guidedForm():planForm());return;}
     const p=c.plan,r=c.receipt,o=c.observed;root.append(element("p",`Profile: ${kind(p.profile)}. Creator P: ${p.owner}. Controller C: ${r.canister_id??"not provisioned"}. Neuron T: ${r.neuron_id??"not claimed"}.`),element("p",`Stake: ${formatE8s(p.stake_e8s)} ICP. Separate maximum cycle-provisioning spend: ${formatE8s(p.funding_budget_e8s)} ICP; creation allocation: ${p.provision_cycles} cycles. Retained cycle reserve: ${p.cycle_reserve}.`),checkpoint(),capabilities(),button("Refresh independent chain evidence",()=>c.refresh()),details("Reviewed plan and authority",element("pre",JSON.stringify(planJson(p),null,2))));
     root.append(element("p",`Fixed settings bound by this profile and bootstrap artifact: public visibility (2), zero target hotkeys, observed not_for_profit=false, and a non-dissolving lock of ${p.lock_seconds} seconds. The not-for-profit value does not prevent every dissolution or economic command.`));
     if(o.preflight?.managers)for(const m of o.preflight.managers)root.append(element("p",`Manager ${m.id}: ${m.role}. Known registration does not prove independent human ownership or consent.`));
@@ -135,7 +447,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     if(r.canister_id&&r.neuron_id&&kind(c.plan.profile)==="ProductionCandidate"&&!o.finalised){const consent=field(" I understand that C's unused default ICP balance, including any later deposits, will be inaccessible after teardown. This does not settle any creation liability or authorise spending stake/workflow funds.","creation-default-icp-consent",false,"checkbox");root.append(button("Review unused controller-account funds",()=>c.reviewDefaultIcp()),consent.wrap,button("Acknowledge unused controller-account funds",()=>c.acknowledgeDefaultIcp({confirmed:consent.input.checked})));}
     if(o.management)root.append(element("p",`Last observed controller C cycle balance: ${o.management.cycles}; reviewed minimum reserve: ${p.cycle_reserve}. Execution and storage consume cycles. For independently reviewed external cycle maintenance, the exact destination is C=${r.canister_id}. No additional ICP conversion or increased budget is automatic.`));
     if(o.capabilityCleanupFailed)root.append(element("p","Local creation signing handles were discarded. SDK cleanup reported a failure; any further creation action requires fresh explicit consent.","status"));
-    if(o.stakeBalance!==undefined)root.append(element("p",`Observed staking-account balance: ${o.stakeBalance} e8s; reviewed stake: ${p.stake_e8s} e8s. ${o.stakeBalance<p.stake_e8s?`Underpayment: ${p.stake_e8s-o.stakeBalance} e8s still required.`:o.stakeBalance>p.stake_e8s?`Overpayment: ${o.stakeBalance-p.stake_e8s} e8s extra; claiming pauses for an explicit new review.`:"The exact reviewed amount is present."}`));
+    if(o.stakeBalance!==undefined)root.append(element("p",`Staking account balance ${formatE8s(o.stakeBalance)} ICP. Reviewed stake ${formatE8s(p.stake_e8s)} ICP.`));
     if(o.awaitingPublicVisibility)root.append(element("p","C has verified the new private neuron's binding through Governance. Publish visibility in the next configuration step before P can independently read its full public record. No public compliance report is asserted yet."));
     if(c.prepared){root.append(exactRequest(),c.recoveryOnly?limitedRecovery():recovery());return;}
     if(c.recoveryOnly){root.append(limitedRecovery());return;}

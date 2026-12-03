@@ -97,8 +97,8 @@ export function createCreationPlan(input,owner,bindings,bootstrap) {
   const managers=input.managers.map(String),production=input.profile==="ProductionCandidate",committed=production?input.committedTopics:[];
   const following=production?RECOGNISED_TOPICS.map(topic=>({topic,followees:topic===1?managers:committed.includes(topic)?input.delegates[String(topic)].map(String):[input.defaultNeuronId]})):[{topic:1,followees:managers}];
   return parseCreationPlan({version:policy.version,profile:input.profile,owner:owner.toText(),network:bindings.local?"Local":"Ic",dendrite_service:bindings.canisterId,origin:bindings.origin,api_host:bindings.host,
-    funding_budget_e8s:parseIcpToE8s(input.provisionIcp).toString(),icp_fee_e8s:String(input.ledgerFeeE8s),provision_cycles:String(input.provisionCycles),policy_version:STANDARD_VERSION,creation_id:bytesHex(creationId),nonce:nonce.toString(),revision:"1",policy_revision:SOURCE_REVISION,bootstrap_sha256:bootstrap.sha256,
-    managers,committed_topics:committed,following,stake_e8s:parseIcpToE8s(input.stakeIcp).toString(),lock_seconds:production?policy.production_lock_seconds:policy.initial_claim_lock_seconds,cycle_reserve:policy.minimum_cycle_reserve,
+    funding_budget_e8s:String(input.provisionE8s??parseIcpToE8s(input.provisionIcp)),icp_fee_e8s:String(input.ledgerFeeE8s),provision_cycles:String(input.provisionCycles),policy_version:STANDARD_VERSION,creation_id:bytesHex(creationId),nonce:nonce.toString(),revision:"1",policy_revision:SOURCE_REVISION,bootstrap_sha256:bootstrap.sha256,
+    managers,committed_topics:committed,following,stake_e8s:String(input.stakeE8s??parseIcpToE8s(input.stakeIcp)),lock_seconds:production?policy.production_lock_seconds:policy.initial_claim_lock_seconds,cycle_reserve:policy.minimum_cycle_reserve,
     return_account:input.returnAccount?bytesHex(validateLegacyAccount(input.returnAccount)):bytesHex(legacyAccount(owner)),metadata:input.metadata??null},bindings);
 }
 

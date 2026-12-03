@@ -20,7 +20,7 @@ const passkeys=new SyntheticPasskeys({providerOrigin:`http://id.ai.localhost:${n
 await containBrowserNetwork(browser,denied,{beforeResume:async(cdp,info)=>{await installCreationClockBeforeResume(cdp,info);await passkeys.beforeResume(cdp,info);}});
 const scenario=process.env.SYSTEM_BROWSER_SCENARIO;
 if(scenario.startsWith('creation-'))await writeEvidence(`${directory}/browser-scheduling-policy.json`,JSON.stringify({classification:'same pinned Chrome scheduling flags as ordinary browser lane; authentication timeouts and expiry unchanged',flags:launchOptions.args}));
-if(!['scoped-signing','team-management','cancellation','wrong-provider','creation-recoverable','creation-production','creation-auth'].includes(scenario))throw Error('explicit local browser scenario required');
+if(!['scoped-signing','team-management','cancellation','wrong-provider','creation-recoverable','creation-production','creation-auth','creation-guided'].includes(scenario))throw Error('explicit local browser scenario required');
 const scopeProbeMode=scenario==='scoped-signing';
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function writeEvidence(path,bytes){passkeys.assertEvidence(bytes);await writeFile(path+'.tmp',bytes);await rename(path+'.tmp',path);}
@@ -217,7 +217,8 @@ async function reauthenticatePage(page,participant,label,{profile,probe=false,ex
    const state=await page.evaluate(({profile,probe})=>{
     if(probe){const r=globalThis.authLifecycleResult;return {principal:r?.principal,ready:r&&!r.busy&&!r.error,error:r?.error};}
     const root=document.querySelector('.creation-workflow'),text=document.body.innerText;
-    return {principal:/Dendrite principal: ([a-z0-9-]+)/.exec(text)?.[1],ready:profile?(root?.textContent??'').includes(`${profile}: active`)&&root?.getAttribute('aria-busy')==='false':text.includes('Dendrite principal:'),error:root?.querySelector('[role=alert]')?.textContent};
+    const principal=document.querySelector('.dendrite-principal')?.title??/Dendrite principal: ([a-z0-9-]+)/.exec(text)?.[1];
+    return {principal,ready:profile?(root?.textContent??'').includes(`${profile}: active`)&&root?.getAttribute('aria-busy')==='false':!!principal,error:root?.querySelector('[role=alert]')?.textContent};
    },{profile,probe});
    if(state.error)throw Error('Application authentication rejected: '+String(state.error).slice(0,500));
    if(state.ready&&popup?.isClosed()){
