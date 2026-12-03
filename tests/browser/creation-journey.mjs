@@ -202,7 +202,7 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   const refusalWitness=rejected.reply_witness;
   await writeEvidence(`${directory}/creation-registration-refusal-step.bin`,IDL.encode([creationArgumentTypes.bootstrapAdvance],[{revision:BigInt(saved.value.plan.revision),step:{ResolveProposalRefusal:{intent_id:hexBytes(rejected.id),argument:hexBytes(refusalWitness.request.arg),certificate:hexBytes(refusalWitness.certificate),ingress_expiry:BigInt(refusalWitness.request.ingress_expiry),nonce:refusalWitness.request.nonce===null?[]:[hexBytes(refusalWitness.request.nonce)]}}}]));
   await writeEvidence(`${directory}/creation-registration-refused.json`,JSON.stringify(saved.value));await waitSignal('creation-refusal-upgrade-verified');
-  await page.reload({waitUntil:'domcontentloaded'});await reauthenticate('Sign in with Internet Identity');await page.evaluate(()=>location.hash='#/resume');await page.waitForSelector('[name=creation-receipt]');await(await page.$('[name=creation-receipt]')).uploadFile(saved.file);await idle();await capabilities();await refresh();
+  await page.reload({waitUntil:'domcontentloaded'});await reauthenticate('Sign in with Internet Identity');await resume(saved);await capabilities();await refresh();
   registration=await propose('registration',fixture.managers[0]);for(const manager of fixture.managers.slice(1,4))await vote(manager,registration);await press('Begin registered manager rehearsal');await idle();}
  if(production){
   await fill('creation-proposer',String(fixture.managers[0]));await press('Review benign manager refresh proposal');await idle();
@@ -219,7 +219,7 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   saved=await save();const original=saved.value.intents.at(-1);
   if(!interrupted||original.state!=='Unknown')throw Error('Lost accepted proposal reply acquired replacement authority');
   await writeEvidence(`${directory}/creation-rehearsal-unknown.json`,JSON.stringify(saved.value));await waitSignal('creation-rehearsal-unknown-verified');
-  await page.reload({waitUntil:'domcontentloaded'});await reauthenticate('Sign in with Internet Identity');await page.evaluate(()=>location.hash='#/resume');await page.waitForSelector('[name=creation-receipt]');await(await page.$('[name=creation-receipt]')).uploadFile(saved.file);await idle();await capabilities();await refresh();
+  await page.reload({waitUntil:'domcontentloaded'});await reauthenticate('Sign in with Internet Identity');await resume(saved);await capabilities();await refresh();
   await press('Read the original certified proposal reply');await idle();saved=await save();const settled=saved.value.intents.at(-1);
   if(settled.id!==original.id||settled.request_binding.request_id!==original.request_binding.request_id||settled.state!=='Confirmed')throw Error('Lost reply reconciliation replaced its original request');
   rehearsal=settled.references.proposal_id;
@@ -234,7 +234,17 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   // without weakening certificate freshness or allowing finalisation.
   const recoveryValue=(await save()).value;recoveryValue.creation_witness=null;recoveryValue.sealed_witness=null;
   const recoveryFile=`${receipts}/recovery-without-history.json`;await writeEvidence(recoveryFile,exportCreationReceipt(recoveryValue));
-  await page.reload({waitUntil:'domcontentloaded'});await reauthenticate('Sign in with Internet Identity');await page.evaluate(()=>location.hash='#/resume');await page.waitForSelector('[name=creation-receipt]');await page.click('[name=creation-recovery-only]');await(await page.$('[name=creation-receipt]')).uploadFile(recoveryFile);
+  // An independent browser context models a backup without a newer local journal.
+  const recoveryContext=await browser.createBrowserContext();
+  await recoveryContext.setDownloadBehavior({policy:'allow',downloadPath:receipts});
+  page=await recoveryContext.newPage();await installCreationPageClock(page);
+  await page.goto(`${origin}/#/resume`,{waitUntil:'domcontentloaded'});
+  await reauthenticate('Sign in with Internet Identity');
+  for(const label of ['Import a recovery file','Recovery-only options']){
+   const summary=await page.waitForFunction(label=>[...document.querySelectorAll('summary')].find(s=>s.textContent===label&&s.getClientRects().length),{},label);
+   await summary.asElement().click();
+  }
+  await page.click('[name=creation-recovery-only]');await(await page.$('[name=creation-receipt]')).uploadFile(recoveryFile);
   await page.waitForFunction(canister=>{const root=document.querySelector('.creation-workflow');return root?.getAttribute('aria-busy')==='false'&&(root.querySelector('[role=alert]')||root.innerText.includes('Recovery only — P still controls C')&&root.innerText.includes(`Controller C: ${canister}`));},{timeout:90000},recoveryValue.canister_id);
   await idle();await capabilities();await refresh();
   if(!await page.$eval('.creation-workflow',el=>el.innerText.includes('Recovery only — P still controls C')))throw Error('Explicit current-binding recovery mode was not established');
