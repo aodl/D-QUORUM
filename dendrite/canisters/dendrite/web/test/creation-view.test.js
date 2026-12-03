@@ -56,6 +56,59 @@ test("guided creation shows the reviewed costs and pauses at the matching author
   assert.ok(!button(f.root,"Advance one reviewed configuration step"));
  }finally{f.close();}
 });
+test("guided test readiness exposes contributions and requires a separate action to start dissolution", async () => {
+  const f = mount();
+  try {
+    f.c.receipt.version = 3;
+    f.c.stakingAccount = () => ({ legacy: "isolated staking account" });
+    f.c.observed.stakeBalance = 201000000n;
+    f.c.observed.target = { cached_neuron_stake_e8s: 200000000n };
+    f.view.render(f.root);
+    assert.match(f.root.textContent, /Your test Dendrite is ready/);
+    assert.match(f.root.textContent, /isolated staking account/);
+    assert.deepEqual(f.calls, []);
+    await button(f.root, "Check stake balance").click();
+    await button(f.root, "Refresh contributed stake").click();
+    await button(f.root, "Start dissolution").click();
+    assert.deepEqual(f.calls, [
+      { name: "refresh", args: [] },
+      { name: "advance", args: [{ Claim: null }] },
+      { name: "refresh", args: [] },
+      { name: "advance", args: [{ StartDissolving: null }, { confirmed: true }] },
+      { name: "refresh", args: [] },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test("guided withdrawal shows the actual waiting or review action and records a returned ledger block", async () => {
+  const f = mount({ phase: "Recovering" });
+  try {
+    f.c.receipt.version = 3;
+    f.c.observed.stakeBalance = 200000000n;
+    const target = { cached_neuron_stake_e8s: 200000000n, dissolve_state: [{ WhenDissolvedTimestampSeconds: 8000000000n }] };
+    f.c.observed.target = target;
+    f.view.render(f.root);
+    assert.match(f.root.textContent, /Withdrawal available/);
+    assert.ok(!button(f.root, "Review stake return"));
+    await button(f.root, "Check withdrawal status").click();
+    target.dissolve_state[0].WhenDissolvedTimestampSeconds = 0n;
+    f.c.observed.stakeBalance = 201000000n;
+    f.view.render(f.root);
+    assert.ok(!button(f.root, "Review stake return"));
+    assert.ok(button(f.root, "Refresh contributed stake"));
+    target.cached_neuron_stake_e8s = 201000000n;
+    f.view.render(f.root);
+    await button(f.root, "Review stake return").click();
+    assert.deepEqual(f.calls.at(-1), { name: "prepareStakeDisbursement", args: [] });
+    f.c.observed.state.phase = { Recovered: null };
+    f.view.render(f.root);
+    assert.match(f.root.textContent, /Stake returned/);
+    assert.match(f.root.textContent, /ICP Ledger block 7/);
+  } finally {
+    f.close();
+  }
+});
 test("ordinary setup preselects only one eligible manager when discovery completes",async()=>{
  for(const [complete,expected] of [[true,"11"],[false,""]]){
   const f=mount({planless:true,discoverManagers:async()=>({complete,managers:[{id:"11",name:"Known manager"}]})});
