@@ -1610,7 +1610,12 @@ fn recoverable_creation(external_disbursement_error: bool, historical: bool) {
         unrelated.full_neurons.is_empty(),
         "the bootstrap never claimed the unrelated nonce"
     );
-    std::fs::write(root().join("dist/evidence/creation-recovery-protocol.json"), serde_json::to_vec_pretty(&serde_json::json!({
+    let evidence_name = if historical {
+        "creation-historical-recovery-protocol.json"
+    } else {
+        "creation-recovery-protocol.json"
+    };
+    std::fs::write(root().join("dist/evidence").join(evidence_name), serde_json::to_vec_pretty(&serde_json::json!({
         "classification":"native real-artifact protocol with explicitly restored pre-await checkpoints; separate signed-browser evidence required",
         "controller":c.to_text(),"owner":owner.to_text(),"neuron":t.to_string(),"nonce":plan.nonce.to_string(),
         "bootstrap_sha256":hex::encode(Sha256::digest(&bytes)),"return_account":hex::encode(&plan.return_account),
