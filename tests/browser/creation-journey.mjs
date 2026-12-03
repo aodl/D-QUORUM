@@ -20,6 +20,10 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
  const receipts=`${directory}/receipts`;await mkdir(receipts,{recursive:true});await user.context.setDownloadBehavior({policy:'allow',downloadPath:receipts});
  async function press(label){console.error(JSON.stringify({phase:'creation action',label}));await page.bringToFront();const all=await page.$$('button');for(const b of all)if((await b.evaluate(el=>el.textContent)).trim()===label){await b.evaluate(el=>{for(let d=el.parentElement;d;d=d.parentElement)if(d.tagName==='DETAILS'&&!d.open)d.querySelector('summary')?.click();});await b.click();return;}throw Error(`Missing creation action: ${label}`);}
  async function openDisclosure(label){
+  await page.waitForFunction(()=>{
+   const root=document.querySelector('.creation-workflow');
+   return root?.querySelector('h1')?.textContent==='My creations'&&!root.textContent.includes('Looking for saved creations');
+  });
   const summary=await page.waitForFunction(label=>[...document.querySelectorAll('summary')].find(s=>s.textContent===label&&s.getClientRects().length),{},label);
   const button=summary.asElement();
   if(!await button.evaluate(s=>s.parentElement.open))await button.click();
