@@ -30,19 +30,23 @@ requests to the selected replica. The loopback peer never forwards requests.
 The runner does not parse or export the PEM. The application continues to use
 Internet Identity and its existing delegation scopes.
 
-Use `setup-mainnet --state <private-directory> --bootstrap <qualified-wasm>`
-for the signed, read-only handoff. It verifies the exact bootstrap bytes, manager
-authority, P's workflow subaccount and default return account, and a fresh
-certified CMC quote. It keeps the first draft and funding address stable when
-refreshing the quote. An operator must confirm the return destination and approve
-the exact funding and spend separately.
+Use `quote-mainnet --state <private-directory> --bootstrap <qualified-wasm>`
+for the signed, read-only quote before receiving a return address. It verifies the
+exact bootstrap bytes, manager authority and a fresh certified CMC quote without
+creating a plan or a funding address. The operator supplies a public ICP ledger
+account they control using `setup-mainnet --return-account <64-hex-account-id>`
+with the same state and bootstrap options. Setup checks the account checksum,
+binds it to the first-run plan, and independently derives the new unfunded
+workflow account. Refreshing the quote preserves these accounts and the reviewed
+ceiling. An operator must verify the return destination and separately approve
+the exact funding and spend.
 
 After separate authorisation, `run-mainnet` takes the exact `--creation` and a
 private JSON `--approval` record. The record binds the plan digest, funding and
 return accounts, approved maximum wallet debit, and the original funding block,
 source account and deposit amount. Amounts are decimal e8s strings. The runner
-verifies the live manager role, exact funding transfer, fresh quote and approved
-ceiling before the first write. Funding is supplied by the operator. The runner
+reopens the matching draft and verifies the live manager role, exact funding
+transfer, fresh quote and approved ceiling before the first write. Funding is supplied by the operator. The runner
 stops at `RecoverableTestReady` with C under P’s control.
 
 The `review-local` and `run-local` commands require `--service <id>` and

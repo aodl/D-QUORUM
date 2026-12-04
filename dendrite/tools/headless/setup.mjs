@@ -8,7 +8,7 @@ import {idlFactory as governanceIdl} from "../../src/declarations/nns-governance
 import {CMC_CANISTER_ID, CYCLES_LEDGER_CANISTER_ID, ICP_LEDGER_CANISTER_ID, NNS_GOVERNANCE_CANISTER_ID} from "../../canisters/dendrite/web/src/auth.js";
 import {conversionCost} from "../../canisters/dendrite/web/src/creation-cost.js";
 import {createCreationPlan, creationPlanDigest, parseCreationPlan, planJson} from "../../canisters/dendrite/web/src/creation-plan.js";
-import {bytesHex, fundingSubaccount, legacyAccount, sha256Hex} from "../../canisters/dendrite/web/src/creation-accounts.js";
+import {bytesHex, fundingSubaccount, legacyAccount, sha256Hex, validateLegacyAccount} from "../../canisters/dendrite/web/src/creation-accounts.js";
 import {createDfxSigner, dfxAccount} from "./dfx-signing.mjs";
 import {atomicWrite, readPrivate} from "./journal.mjs";
 
@@ -76,7 +76,26 @@ export async function checkManager(nns, principal, id) {
   return {id,name,isController,isHotkey,hotkeysInUse:n.hot_keys.length,accessible};
 }
 
-export async function setupMainnet({principal,manifest,dir}) {
+export function operatorReturnAccount(principal, value) {
+  if (typeof value !== "string" || !/^[0-9a-f]{64}$/i.test(value)) {
+    throw Error("Supply the operator's public 64-character ICP return account.");
+  }
+  const address = bytesHex(validateLegacyAccount(value.toLowerCase()));
+  if (address === bytesHex(legacyAccount(principal))) {
+    throw Error("The return destination must differ from the dfx signer's default account.");
+  }
+  return address;
+}
+
+export async function setupMainnet({principal,manifest,dir,returnAccount,quoteOnly=false,requireDraft=false}) {
+  const address = quoteOnly ? undefined : operatorReturnAccount(principal,returnAccount);
+  const draftPath = join(dir,"mainnet-draft.json");
+  const draftJson = quoteOnly ? undefined : await readPrivate(draftPath);
+  if (requireDraft && draftJson === undefined) throw Error("The reviewed first-run draft is missing.");
+  const savedPlan = draftJson === undefined ? undefined : parseCreationPlan(JSON.parse(draftJson),mainnet);
+  if (savedPlan && bytesHex(savedPlan.return_account) !== address) {
+    throw Error("This draft has a different fixed return account. Use a new unfunded state directory.");
+  }
   const {host} = mainnet;
   const readFetch = (url,opts) => {
     const u = new URL(url);
@@ -121,48 +140,57 @@ export async function setupMainnet({principal,manifest,dir}) {
   if (fee !== economics.transaction_fee_e8s) throw Error("Governance and ICP Ledger fees disagree.");
   const stake = economics.neuron_minimum_stake_e8s;
   const cost = conversionCost(allocation,{rate,fee,cyclesFee});
-  const draftPath = join(dir,"mainnet-draft.json");
-  const draftJson = await readPrivate(draftPath);
-  const plan = draftJson ? parseCreationPlan(JSON.parse(draftJson),mainnet) :
-    createCreationPlan({profile:"RecoverableTest",managers:[managerId],stakeE8s:stake,ledgerFeeE8s:fee,
-      provisionE8s:cost.current+(cost.current+19n)/20n,provisionCycles:allocation},principal,mainnet,manifest);
-  const returnAccount = bytesHex(legacyAccount(principal));
-  if (plan.owner.toText() !== principal.toText() || bytesHex(plan.return_account) !== returnAccount ||
+  const cap = savedPlan?.funding_budget_e8s ?? cost.current+(cost.current+19n)/20n;
+  if (cost.current > cap) throw Error("The fresh conversion exceeds the reserved draft ceiling.");
+  if (!signer.fingerprint) throw Error("The signed manager reads did not establish the caller.");
+  const deposit = stake+cost.current+2n*fee;
+  const maxDeposit = stake+cap+2n*fee;
+  const maxDebit = maxDeposit+fee;
+  const conservativeMax = maxDebit+fee+economics.transaction_fee_e8s;
+  if (conservativeMax > maxEnvelope) throw Error("The first-run bound exceeds the provisional envelope.");
+  const evidence = {qualifiedSource,bootstrapSha256,observedAt:now.toISOString(),principal:principal.toText(),
+    publicKeySha256:signer.fingerprint,manager,
+    quote:{publishedAt:new Date(Number(rate.timestamp_seconds)*1000).toISOString(),ageSeconds:age,rate:rate.xdr_permyriad_per_icp,
+      allocation,cyclesFeePerOperation:cyclesFee,cyclesFees:3n*cyclesFee,currentConversion:cost.amount,
+      nonRefundableAtQuote:cost.amount+4n*fee,
+      maximumConversionIncludingIcpFees:cap,stake,icpFeePerOperation:fee,
+      setupFees:4n*fee,requiredDeposit:deposit,maximumDeposit:maxDeposit,externalFundingFee:fee,
+      unusedIcpReturnFee:fee,stakeReturnFee:economics.transaction_fee_e8s,
+      stakeAfterUnlockAndFee:stake-economics.transaction_fee_e8s,
+      recoverableUnusedIcpAtMaxFunding:maxDeposit-deposit > fee ? maxDeposit-deposit-fee : 0n,
+      walletDebitAtQuote:deposit+fee,maximumWalletDebit:maxDebit,conservativeMax,
+      aggregateProvisionalCeiling:maxEnvelope,plannedManagerProposalFees:0n},
+    mainnetWrites:0};
+  if (quoteOnly) {
+    await atomicWrite(join(dir,"mainnet-quote.json"),stringify(evidence));
+    return evidence;
+  }
+
+  const plan = savedPlan ?? createCreationPlan({profile:"RecoverableTest",managers:[managerId],stakeE8s:stake,
+    ledgerFeeE8s:fee,provisionE8s:cap,provisionCycles:allocation,returnAccount:address},principal,mainnet,manifest);
+  if (plan.owner.toText() !== principal.toText() || bytesHex(plan.return_account) !== address ||
       bytesHex(plan.bootstrap_sha256) !== bootstrapSha256 || plan.stake_e8s !== stake ||
       plan.icp_fee_e8s !== fee || plan.managers.length !== 1 || plan.managers[0] !== managerId ||
       !("RecoverableTest" in plan.profile) || plan.provision_cycles !== allocation) {
     throw Error("The saved draft differs from the current minimum, fee or approved bindings.");
   }
-  if (cost.current > plan.funding_budget_e8s) throw Error("The fresh conversion exceeds the reserved draft ceiling.");
   const subaccount = fundingSubaccount(principal,plan.creation_id);
   const fundingAccount = bytesHex(legacyAccount(principal,subaccount));
-  const [separateFunding,separateReturn,balance] = await Promise.all([
-    dfxAccount(principal,subaccount),dfxAccount(principal),icp.icrc1_balance_of({owner:principal,subaccount:[subaccount]}),
+  const [separateFunding,balance] = await Promise.all([
+    dfxAccount(principal,subaccount),icp.icrc1_balance_of({owner:principal,subaccount:[subaccount]}),
   ]);
-  if (separateFunding !== fundingAccount || separateReturn !== returnAccount || !signer.fingerprint) {
-    throw Error("Account derivation or signer ownership did not independently verify.");
+  if (separateFunding !== fundingAccount || fundingAccount === address) {
+    throw Error("The independently derived funding account must differ from the return destination.");
   }
-  const deposit = stake+cost.current+2n*fee;
-  const maxDeposit = stake+plan.funding_budget_e8s+2n*fee;
-  const maxDebit = maxDeposit+fee;
-  const conservativeMax = maxDebit+fee+economics.transaction_fee_e8s;
-  if (2n*conservativeMax > maxEnvelope) throw Error("Two identical upper bounds exceed the provisional 6 ICP envelope.");
-  if (draftJson === undefined) await atomicWrite(draftPath,stringify(planJson(plan)));
-  const evidence = {qualifiedSource,bootstrapSha256,observedAt:now.toISOString(),principal:principal.toText(),
-    publicKeySha256:signer.fingerprint,manager,creationId:bytesHex(plan.creation_id),planDigest:creationPlanDigest(plan),
+  if (savedPlan === undefined) {
+    if (balance !== 0n) throw Error("A new draft's funding account must be unfunded.");
+    await atomicWrite(draftPath,stringify(planJson(plan)));
+  }
+  Object.assign(evidence,{
+    creationId:bytesHex(plan.creation_id),planDigest:creationPlanDigest(plan),
     funding:{owner:principal.toText(),subaccount:bytesHex(subaccount),legacy:fundingAccount,balance,requiredDeposit:deposit,maximumDeposit:maxDeposit},
-    return:{owner:principal.toText(),subaccount:"default",legacy:returnAccount,signerAndDfxDerivationVerified:true},
-    quote:{publishedAt:new Date(Number(rate.timestamp_seconds)*1000).toISOString(),ageSeconds:age,rate:rate.xdr_permyriad_per_icp,
-      allocation,cyclesFeePerOperation:cyclesFee,cyclesFees:3n*cyclesFee,currentConversion:cost.amount,
-      nonRefundableAtQuote:cost.amount+4n*fee,
-      maximumConversionIncludingIcpFees:plan.funding_budget_e8s,stake,icpFeePerOperation:fee,
-      setupFees:4n*fee,externalFundingFee:fee,unusedIcpReturnFee:fee,stakeReturnFee:economics.transaction_fee_e8s,
-      stakeAfterUnlockAndFee:stake-economics.transaction_fee_e8s,
-      recoverableUnusedIcpAtMaxFunding:maxDeposit-deposit > fee ? maxDeposit-deposit-fee : 0n,
-      walletDebitAtQuote:deposit+fee,maximumWalletDebit:maxDebit,conservativeMax,conditionalTwoRunMaximum:2n*conservativeMax,
-      aggregateProvisionalCeiling:maxEnvelope,plannedManagerProposalFees:0n,managerProposalFeeEconomics:economics.neuron_management_fee_per_proposal_e8s,
-      governanceRejectionFeeEconomics:economics.reject_cost_e8s},
-    mainnetWrites:0};
+    return:{legacy:address,source:"operator",checksumVerified:true},
+  });
   await atomicWrite(join(dir,"mainnet-readonly.json"),stringify(evidence));
   return evidence;
 }

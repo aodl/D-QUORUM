@@ -21,8 +21,9 @@ import {artifact,checkManager,governanceReader,mainnet,managerId,setupMainnet,st
 const {positionals:[command],values} = parseArgs({allowPositionals:true,options:{
   state:{type:"string"}, bootstrap:{type:"string"}, service:{type:"string"}, port:{type:"string",default:"4943"},
   manager:{type:"string"}, creation:{type:"string"}, approval:{type:"string"}, interrupt:{type:"boolean"},
+  "return-account":{type:"string"},
 }});
-const commands = ["setup-mainnet","review-local","run-local","refresh-local","run-mainnet"];
+const commands = ["quote-mainnet","setup-mainnet","review-local","run-local","refresh-local","run-mainnet"];
 const variant = value => Object.keys(value ?? {})[0];
 
 async function withJournalLock(dir, operation) {
@@ -66,7 +67,7 @@ async function approvedMainnetRun(dir,signed,principal) {
   const raw = await readPrivate(resolve(values.approval));
   if (raw === undefined) throw Error("The separately approved funding record is missing.");
   const approval = JSON.parse(raw);
-  const quoted = await setupMainnet({principal,manifest:signed.manifest,dir});
+  const quoted = await setupMainnet({principal,manifest:signed.manifest,dir,returnAccount:approval.returnAccount,requireDraft:true});
   if (!quoted.manager.accessible) throw Error("The current dfx principal has no authority on the selected NNS manager.");
   if (values.creation !== quoted.creationId || approval.planDigest !== quoted.planDigest ||
       approval.fundingAccount !== quoted.funding.legacy || approval.returnAccount !== quoted.return.legacy ||
@@ -248,14 +249,19 @@ async function runWorkflow(dir,signed,principal) {
 
 try {
   if (!commands.includes(command) || !values.state || !values.bootstrap) {
-    throw Error("Usage: node create.mjs <setup-mainnet|review-local|run-local|refresh-local|run-mainnet> --state <0700 directory> --bootstrap <qualified Wasm> [local options]");
+    throw Error("Usage: node create.mjs <quote-mainnet|setup-mainnet|review-local|run-local|refresh-local|run-mainnet> --state <0700 directory> --bootstrap <qualified Wasm> [local options]");
+  }
+  if (values["return-account"] !== undefined && command !== "setup-mainnet") {
+    throw Error("--return-account is only supported when preparing the first-run draft.");
   }
   const dir = resolve(values.state);
   await privateDirectory(dir);
   await withJournalLock(dir, async () => {
     const signed = await artifact(resolve(values.bootstrap));
     const principal = await dfxPrincipal();
-    const result = command === "setup-mainnet" ? await setupMainnet({principal,manifest:signed.manifest,dir}) :
+    const result = ["quote-mainnet","setup-mainnet"].includes(command) ?
+      await setupMainnet({principal,manifest:signed.manifest,dir,quoteOnly:command === "quote-mainnet",
+        returnAccount:values["return-account"]}) :
       await runWorkflow(dir,signed,principal);
     process.stdout.write(stringify(result));
   });
