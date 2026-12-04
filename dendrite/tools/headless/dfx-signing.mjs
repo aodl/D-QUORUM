@@ -7,6 +7,7 @@ import {Principal} from "@icp-sdk/core/principal";
 
 const run = promisify(execFile);
 const identityName = "codex_local";
+const exactFinancial = new Set(["icrc1_transfer","icrc2_approve","create_canister"]);
 const governance = "rrkah-fqaaa-aaaaa-aaaaq-cai";
 const domain = Buffer.from([10, ...Buffer.from("ic-request")]);
 const dfxEnv = {...process.env, DFX_IDENTITY:identityName};
@@ -148,7 +149,9 @@ export function createDfxSigner({principal,rootKey,permit}) {
         attest(envelope);
         return {...rest,body:envelope};
       }
-      if (body.request_type === "call" && body.nonce) {
+      // HttpAgent also supplies a generated nonce for ordinary updates. Only
+      // the financial methods must match a pre-journaled dfx envelope.
+      if (body.request_type === "call" && exactFinancial.has(body.method_name)) {
         const id = Buffer.from(requestIdOf(body)).toString("hex");
         const envelope = staged.get(id);
         if (envelope) {
