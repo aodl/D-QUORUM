@@ -21,7 +21,7 @@ import {artifact,checkManager,governanceReader,mainnet,managerId,setupMainnet,st
 const {positionals:[command],values} = parseArgs({allowPositionals:true,options:{
   state:{type:"string"}, bootstrap:{type:"string"}, service:{type:"string"}, port:{type:"string",default:"4943"},
   manager:{type:"string"}, creation:{type:"string"}, approval:{type:"string"}, interrupt:{type:"boolean"},
-  "return-account":{type:"string"},
+  "return-account":{type:"string"}, "allow-signer-default-return":{type:"boolean"}, "max-wallet-debit-e8s":{type:"string"},
 }});
 const commands = ["quote-mainnet","setup-mainnet","review-local","run-local","refresh-local","run-mainnet"];
 const variant = value => Object.keys(value ?? {})[0];
@@ -251,8 +251,9 @@ try {
   if (!commands.includes(command) || !values.state || !values.bootstrap) {
     throw Error("Usage: node create.mjs <quote-mainnet|setup-mainnet|review-local|run-local|refresh-local|run-mainnet> --state <0700 directory> --bootstrap <qualified Wasm> [local options]");
   }
-  if (values["return-account"] !== undefined && command !== "setup-mainnet") {
-    throw Error("--return-account is only supported when preparing the first-run draft.");
+  const setupOptions = ["return-account","allow-signer-default-return","max-wallet-debit-e8s"];
+  if (command !== "setup-mainnet" && setupOptions.some(option => values[option] !== undefined)) {
+    throw Error("Return-account and wallet-ceiling options are only supported during mainnet setup.");
   }
   const dir = resolve(values.state);
   await privateDirectory(dir);
@@ -261,7 +262,8 @@ try {
     const principal = await dfxPrincipal();
     const result = ["quote-mainnet","setup-mainnet"].includes(command) ?
       await setupMainnet({principal,manifest:signed.manifest,dir,quoteOnly:command === "quote-mainnet",
-        returnAccount:values["return-account"]}) :
+        returnAccount:values["return-account"],allowSignerDefault:values["allow-signer-default-return"],
+        maximumWalletDebitE8s:values["max-wallet-debit-e8s"]}) :
       await runWorkflow(dir,signed,principal);
     process.stdout.write(stringify(result));
   });

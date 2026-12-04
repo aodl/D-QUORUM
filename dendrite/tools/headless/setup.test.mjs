@@ -21,6 +21,14 @@ test("the operator supplies a checksum-verified return account distinct from the
   assert.throws(() => operatorReturnAccount(signer,bytesHex(legacyAccount(signer))),/must differ/);
 });
 
+test("an explicitly selected signer default is accepted and still checksum-verified", () => {
+  const signerAccount = bytesHex(legacyAccount(signer));
+  assert.equal(operatorReturnAccount(signer,signerAccount,true),signerAccount);
+  assert.throws(() => operatorReturnAccount(signer,undefined,true),/Supply the operator/);
+  const invalid = (signerAccount[0] === "0" ? "1" : "0") + signerAccount.slice(1);
+  assert.throws(() => operatorReturnAccount(signer,invalid,true),/checksum/);
+});
+
 const manifest = {sha256:bootstrapSha256};
 const reviewedPlan = returnAccount => createCreationPlan({profile:"RecoverableTest",managers:[managerId],
   stakeE8s:100_000_000n,ledgerFeeE8s:10_000n,provisionE8s:155_000_000n,provisionCycles:allocation,
@@ -48,4 +56,9 @@ test("an earlier draft cannot be reassigned to the new return destination", asyn
   } finally {
     await rm(dir,{recursive:true,force:true});
   }
+});
+
+test("a signer-default approval cannot create an execution draft", async () => {
+  await assert.rejects(setupMainnet({principal:signer,returnAccount:bytesHex(legacyAccount(signer)),requireDraft:true,
+    dir:join(import.meta.dirname,"missing-signer-state-"+process.pid)}),/reviewed first-run draft is missing/);
 });

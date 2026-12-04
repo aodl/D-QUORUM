@@ -7,7 +7,7 @@ import {Principal} from "@icp-sdk/core/principal";
 import {idlFactory as governanceIdl} from "../../src/declarations/nns-governance/nns-governance.did.js";
 import {CMC_CANISTER_ID, CYCLES_LEDGER_CANISTER_ID, ICP_LEDGER_CANISTER_ID, NNS_GOVERNANCE_CANISTER_ID} from "../../canisters/dendrite/web/src/auth.js";
 import {conversionCost} from "../../canisters/dendrite/web/src/creation-cost.js";
-import {createCreationPlan, creationPlanDigest, parseCreationPlan, planJson} from "../../canisters/dendrite/web/src/creation-plan.js";
+import {createCreationPlan, creationPlanDigest, natString, parseCreationPlan, planJson} from "../../canisters/dendrite/web/src/creation-plan.js";
 import {bytesHex, fundingSubaccount, legacyAccount, sha256Hex, validateLegacyAccount} from "../../canisters/dendrite/web/src/creation-accounts.js";
 import {createDfxSigner, dfxAccount} from "./dfx-signing.mjs";
 import {atomicWrite, readPrivate} from "./journal.mjs";
@@ -76,19 +76,22 @@ export async function checkManager(nns, principal, id) {
   return {id,name,isController,isHotkey,hotkeysInUse:n.hot_keys.length,accessible};
 }
 
-export function operatorReturnAccount(principal, value) {
+export function operatorReturnAccount(principal, value, allowSignerDefault=false) {
   if (typeof value !== "string" || !/^[0-9a-f]{64}$/i.test(value)) {
     throw Error("Supply the operator's public 64-character ICP return account.");
   }
   const address = bytesHex(validateLegacyAccount(value.toLowerCase()));
-  if (address === bytesHex(legacyAccount(principal))) {
+  if (!allowSignerDefault && address === bytesHex(legacyAccount(principal))) {
     throw Error("The return destination must differ from the dfx signer's default account.");
   }
   return address;
 }
 
-export async function setupMainnet({principal,manifest,dir,returnAccount,quoteOnly=false,requireDraft=false}) {
-  const address = quoteOnly ? undefined : operatorReturnAccount(principal,returnAccount);
+export async function setupMainnet({principal,manifest,dir,returnAccount,quoteOnly=false,requireDraft=false,
+  allowSignerDefault=false,maximumWalletDebitE8s}) {
+  const address = quoteOnly ? undefined : operatorReturnAccount(principal,returnAccount,allowSignerDefault || requireDraft);
+  const signerReturn = address === bytesHex(legacyAccount(principal));
+  const walletLimit = maximumWalletDebitE8s === undefined ? undefined : natString(maximumWalletDebitE8s,{nonzero:true});
   const draftPath = join(dir,"mainnet-draft.json");
   const draftJson = quoteOnly ? undefined : await readPrivate(draftPath);
   if (requireDraft && draftJson === undefined) throw Error("The reviewed first-run draft is missing.");
@@ -112,10 +115,11 @@ export async function setupMainnet({principal,manifest,dir,returnAccount,quoteOn
   }});
   const agent = await HttpAgent.create({host,identity:signer,fetch:readFetch,retryTimes:0,verifyQuerySignatures:true});
   const nns = governanceReader(agent);
-  const icp = actor(publicAgent,ICP_LEDGER_CANISTER_ID,{icrc1_fee:query([],[IDL.Nat]),icrc1_balance_of:query([
+  const ledgerReads = {icrc1_fee:query([],[IDL.Nat]),icrc1_balance_of:query([
     IDL.Record({owner:IDL.Principal,subaccount:IDL.Opt(IDL.Vec(IDL.Nat8))}),
-  ],[IDL.Nat])});
-  const cycles = actor(publicAgent,CYCLES_LEDGER_CANISTER_ID,{icrc1_fee:query([],[IDL.Nat])});
+  ],[IDL.Nat])};
+  const icp = actor(publicAgent,ICP_LEDGER_CANISTER_ID,ledgerReads);
+  const cycles = actor(publicAgent,CYCLES_LEDGER_CANISTER_ID,ledgerReads);
   const cmc = actor(publicAgent,CMC_CANISTER_ID,{get_icp_xdr_conversion_rate:query([],[
     IDL.Record({data:rateType,
       hash_tree:IDL.Vec(IDL.Nat8),certificate:IDL.Vec(IDL.Nat8)}),
@@ -140,8 +144,12 @@ export async function setupMainnet({principal,manifest,dir,returnAccount,quoteOn
   if (fee !== economics.transaction_fee_e8s) throw Error("Governance and ICP Ledger fees disagree.");
   const stake = economics.neuron_minimum_stake_e8s;
   const cost = conversionCost(allocation,{rate,fee,cyclesFee});
-  const cap = savedPlan?.funding_budget_e8s ?? cost.current+(cost.current+19n)/20n;
-  if (cost.current > cap) throw Error("The fresh conversion exceeds the reserved draft ceiling.");
+  const quotedCap = cost.current+(cost.current+19n)/20n;
+  const walletCap = walletLimit === undefined ? quotedCap : walletLimit-stake-3n*fee;
+  const cap = savedPlan?.funding_budget_e8s ?? (walletCap < quotedCap ? walletCap : quotedCap);
+  if (cost.current > cap || walletLimit !== undefined && cap > walletCap) {
+    throw Error("The fresh conversion or saved draft exceeds the proposed wallet ceiling.");
+  }
   if (!signer.fingerprint) throw Error("The signed manager reads did not establish the caller.");
   const deposit = stake+cost.current+2n*fee;
   const maxDeposit = stake+cap+2n*fee;
@@ -176,20 +184,27 @@ export async function setupMainnet({principal,manifest,dir,returnAccount,quoteOn
   }
   const subaccount = fundingSubaccount(principal,plan.creation_id);
   const fundingAccount = bytesHex(legacyAccount(principal,subaccount));
-  const [separateFunding,balance] = await Promise.all([
-    dfxAccount(principal,subaccount),icp.icrc1_balance_of({owner:principal,subaccount:[subaccount]}),
+  const account = {owner:principal,subaccount:[subaccount]};
+  const [separateFunding,balance,cyclesBalance,signerReturnEvidence] = await Promise.all([
+    dfxAccount(principal,subaccount),icp.icrc1_balance_of(account),cycles.icrc1_balance_of(account),
+    signerReturn ? Promise.all([dfxAccount(principal),icp.icrc1_balance_of({owner:principal,subaccount:[]})]) : undefined,
   ]);
   if (separateFunding !== fundingAccount || fundingAccount === address) {
     throw Error("The independently derived funding account must differ from the return destination.");
   }
+  if (signerReturn && signerReturnEvidence[0] !== address) {
+    throw Error("dfx did not independently derive the signer’s default return account.");
+  }
   if (savedPlan === undefined) {
-    if (balance !== 0n) throw Error("A new draft's funding account must be unfunded.");
+    if (balance !== 0n || cyclesBalance !== 0n) throw Error("A new draft's funding account must be unfunded.");
     await atomicWrite(draftPath,stringify(planJson(plan)));
   }
   Object.assign(evidence,{
     creationId:bytesHex(plan.creation_id),planDigest:creationPlanDigest(plan),
-    funding:{owner:principal.toText(),subaccount:bytesHex(subaccount),legacy:fundingAccount,balance,requiredDeposit:deposit,maximumDeposit:maxDeposit},
-    return:{legacy:address,source:"operator",checksumVerified:true},
+    funding:{owner:principal.toText(),subaccount:bytesHex(subaccount),legacy:fundingAccount,balance,cyclesBalance,
+      requiredDeposit:deposit,maximumDeposit:maxDeposit},
+    return:{legacy:address,source:"operator",checksumVerified:true,...(signerReturn ?
+      {owner:principal.toText(),subaccount:"default",balance:signerReturnEvidence[1],dfxVerified:true} : {})},
   });
   await atomicWrite(join(dir,"mainnet-readonly.json"),stringify(evidence));
   return evidence;

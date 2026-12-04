@@ -38,8 +38,12 @@ account they control using `setup-mainnet --return-account <64-hex-account-id>`
 with the same state and bootstrap options. Setup checks the account checksum,
 binds it to the first-run plan, and independently derives the new unfunded
 workflow account. Refreshing the quote preserves these accounts and the reviewed
-ceiling. An operator must verify the return destination and separately approve
-the exact funding and spend.
+ceiling. Use `--max-wallet-debit-e8s` during setup to keep the new draft within a
+proposed wallet limit, including the funding transfer fee. If the operator
+explicitly supplies the signer’s default account, `--allow-signer-default-return`
+permits that destination and independently checks its derivation with dfx. An
+operator must verify the return destination and separately approve the exact
+funding and spend.
 
 After separate authorisation, `run-mainnet` takes the exact `--creation` and a
 private JSON `--approval` record. The record binds the plan digest, funding and
