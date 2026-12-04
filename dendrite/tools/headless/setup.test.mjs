@@ -6,7 +6,7 @@ import {join} from "node:path";
 import {Principal} from "@icp-sdk/core/principal";
 import {bytesHex,legacyAccount} from "../../canisters/dendrite/web/src/creation-accounts.js";
 import {createCreationPlan,creationPlanDigest,planJson} from "../../canisters/dendrite/web/src/creation-plan.js";
-import {allocation,bootstrapSha256,mainnet,managerId,operatorReturnAccount,setupMainnet} from "./setup.mjs";
+import {allocation,bootstrapSha256,mainnet,managerId,operatorReturnAccount,setupMainnet,verifyFundingTransfer} from "./setup.mjs";
 
 const signer = Principal.selfAuthenticating(Uint8Array.of(1));
 const operator = Principal.selfAuthenticating(Uint8Array.of(2));
@@ -61,4 +61,21 @@ test("an earlier draft cannot be reassigned to the new return destination", asyn
 test("a signer-default approval cannot create an execution draft", async () => {
   await assert.rejects(setupMainnet({principal:signer,returnAccount:bytesHex(legacyAccount(signer)),requireDraft:true,
     dir:join(import.meta.dirname,"missing-signer-state-"+process.pid)}),/reviewed first-run draft is missing/);
+});
+
+test("only a separately approved exact historical wallet debit can exceed the deposit ceiling", () => {
+  const approval = {fundingSourceAccount:bytesHex(legacyAccount(operator)),fundingAccount:destination,
+    fundingDepositE8s:"300000000"};
+  const quoted = {funding:{maximumDeposit:254023040n},quote:{externalFundingFee:10000n,maximumWalletDebit:254033040n}};
+  const amount = 300000000n;
+  const transfer = {from:Buffer.from(approval.fundingSourceAccount,"hex"),to:Buffer.from(destination,"hex"),
+    amount:{e8s:amount},fee:{e8s:10000n}};
+  assert.throws(() => verifyFundingTransfer(approval,quoted,transfer),/separate overfunding approval/);
+  const accepted = {...approval,acceptedRecordedWalletDebitE8s:"300010000"};
+  assert.equal(verifyFundingTransfer(accepted,quoted,transfer),amount);
+  assert.throws(() => verifyFundingTransfer({...accepted,acceptedRecordedWalletDebitE8s:"300000000"},quoted,transfer),
+    /differs from the funding block/);
+  assert.throws(() => verifyFundingTransfer(accepted,quoted,{...transfer,fee:{e8s:10001n}}),
+    /does not match its approved account, amount and fee/);
+  assert.equal(quoted.quote.maximumWalletDebit,254033040n);
 });

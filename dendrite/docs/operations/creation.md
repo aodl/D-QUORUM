@@ -50,8 +50,12 @@ private JSON `--approval` record. The record binds the plan digest, funding and
 return accounts, approved maximum wallet debit, and the original funding block,
 source account and deposit amount. Amounts are decimal e8s strings. The runner
 reopens the matching draft and verifies the live manager role, exact funding
-transfer, fresh quote and approved ceiling before the first write. Funding is supplied by the operator. The runner
-stops at `RecoverableTestReady` with C under P’s control.
+transfer, fresh quote and approved ceiling before the first write. Funding is
+supplied by the operator. If an already completed deposit exceeds the wallet
+ceiling, `acceptedRecordedWalletDebitE8s` records separate operator approval of
+the exact ledger debit including its fee. The workflow spending cap still comes
+from the reviewed plan. The runner stops at `RecoverableTestReady` with C under
+P’s control and leaves unused ICP in the workflow account.
 
 The `review-local` and `run-local` commands require `--service <id>` and
 `--manager <id>` on a loopback replica. Pass the draft's ID to

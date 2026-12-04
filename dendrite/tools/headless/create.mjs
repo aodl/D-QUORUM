@@ -16,7 +16,7 @@ import {creationArgumentTypes, creationFinancialWithWitness, creationRequestBind
   readCreationLedgerBlock, readCreationStakeBalance} from "../../canisters/dendrite/web/src/creation-protocol.js";
 import {createDfxSigner, dfxPrincipal} from "./dfx-signing.mjs";
 import {fileJournal,privateDirectory,readPrivate} from "./journal.mjs";
-import {artifact,checkManager,governanceReader,mainnet,managerId,setupMainnet,stringify} from "./setup.mjs";
+import {artifact,checkManager,governanceReader,mainnet,managerId,setupMainnet,stringify,verifyFundingTransfer} from "./setup.mjs";
 
 const {positionals:[command],values} = parseArgs({allowPositionals:true,options:{
   state:{type:"string"}, bootstrap:{type:"string"}, service:{type:"string"}, port:{type:"string",default:"4943"},
@@ -77,15 +77,8 @@ async function approvedMainnetRun(dir,signed,principal) {
       !/^[1-9][0-9]{0,19}$/.test(approval.fundingDepositE8s ?? "")) {
     throw Error("The approved funding record differs from the verified plan, accounts or maximum debit.");
   }
-  const deposit = BigInt(approval.fundingDepositE8s);
-  if (deposit > quoted.funding.maximumDeposit) throw Error("The approved deposit exceeds the workflow ceiling.");
   const block = await readCreationLedgerBlock(BigInt(approval.fundingBlock),{...mainnet,fetchRootKey:false});
-  const transfer = block.transaction.operation?.[0]?.Transfer;
-  if (!transfer || bytesHex(transfer.from) !== approval.fundingSourceAccount ||
-      bytesHex(transfer.to) !== approval.fundingAccount || transfer.amount.e8s !== deposit ||
-      transfer.fee.e8s !== quoted.quote.externalFundingFee) {
-    throw Error("The original funding block does not match its approved account, amount and fee.");
-  }
+  const deposit = verifyFundingTransfer(approval,quoted,block.transaction.operation?.[0]?.Transfer);
   return {draft:parseCreationPlan(JSON.parse(await readPrivate(join(dir,"mainnet-draft.json"))),mainnet),deposit,quoted};
 }
 

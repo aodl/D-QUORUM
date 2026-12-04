@@ -87,6 +87,23 @@ export function operatorReturnAccount(principal, value, allowSignerDefault=false
   return address;
 }
 
+export function verifyFundingTransfer(approval, quoted, transfer) {
+  const deposit = BigInt(approval.fundingDepositE8s);
+  if (!transfer || bytesHex(transfer.from) !== approval.fundingSourceAccount ||
+      bytesHex(transfer.to) !== approval.fundingAccount || transfer.amount.e8s !== deposit ||
+      transfer.fee.e8s !== quoted.quote.externalFundingFee) {
+    throw Error("The original funding block does not match its approved account, amount and fee.");
+  }
+  const acceptedDebit = approval.acceptedRecordedWalletDebitE8s;
+  if (acceptedDebit !== undefined && acceptedDebit !== String(deposit+transfer.fee.e8s)) {
+    throw Error("The approved historical wallet debit differs from the funding block.");
+  }
+  if (deposit > quoted.funding.maximumDeposit && acceptedDebit === undefined) {
+    throw Error("The deposit exceeds the workflow ceiling and has no separate overfunding approval.");
+  }
+  return deposit;
+}
+
 export async function setupMainnet({principal,manifest,dir,returnAccount,quoteOnly=false,requireDraft=false,
   allowSignerDefault=false,maximumWalletDebitE8s}) {
   const address = quoteOnly ? undefined : operatorReturnAccount(principal,returnAccount,allowSignerDefault || requireDraft);
