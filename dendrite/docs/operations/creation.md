@@ -21,6 +21,33 @@ ephemeral signing key's standalone principal is never installed as controller.
 The NNS dapp may derive a different principal/account from the same II identity.
 Dendrite and D-QUORUM receive no custody, controller authority or creation funds.
 
+## Headless protocol experiments
+
+The separate Node runner in `dendrite/tools/headless/create.mjs` uses the
+existing `codex_local` identity through dfx. dfx sends its signed envelopes
+to an ephemeral loopback peer for verification before the runner sends approved
+requests to the selected replica. The loopback peer never forwards requests.
+The runner does not parse or export the PEM. The application continues to use
+Internet Identity and its existing delegation scopes.
+
+Use `setup-mainnet --state <private-directory> --bootstrap <qualified-wasm>`
+for the signed, read-only handoff. It verifies the exact bootstrap bytes, manager
+authority, P's workflow subaccount and default return account, and a fresh
+certified CMC quote. It keeps the first draft and funding address stable when
+refreshing the quote. An operator must confirm the return destination and approve
+the exact funding and spend separately.
+
+The `review-local` and `run-local` commands require `--service <id>` and
+`--manager <id>` on a loopback replica. Pass the draft's ID to
+`run-local --creation <id>` after funding it locally. The CLI serializes
+processes with Linux flock and fsyncs each receipt before moving funds. Restart
+with the same state directory and creation ID. If the process interrupted a
+financial request, it reads the certified result for the saved ingress identity.
+It stops if proof is unavailable. The local-only PocketIC fixture uses
+`--interrupt` to kill the runner after a certified transfer and before the
+receipt records its reply. `refresh-local` refreshes the same claimed neuron
+after an independent contribution. The runner does not initiate dissolution.
+
 ## Profiles and a reviewed plan
 
 Use **Create a Dendrite** from the landing page. Recoverable tests follow **Set up →

@@ -113,8 +113,8 @@ export function creationRequestBinding({owner,destination,methodName,argument,no
 }
 export function validateCreationRequestBinding(binding,{owner,destination,methodName,argument}) {
   if(!binding||Object.keys(binding).sort().join(",")!=="request,request_id")throw Error("Missing original ingress request binding.");
-  const r=binding.request;if(!r||Object.keys(r).sort().join(",")!=="arg,canister_id,ingress_expiry,method_name,nonce,request_type,sender"||r.request_type!=="call"||r.canister_id!==Principal.from(destination).toText()||r.sender!==Principal.from(owner).toText()||r.method_name!==methodName||r.arg!==bytesHex(argument)||!/^[1-9]\d{0,19}$/.test(r.ingress_expiry)||BigInt(r.ingress_expiry)<=0n||BigInt(r.ingress_expiry)>0xffffffffffffffffn||typeof r.nonce!=="string"||r.nonce.length!==64)throw Error("Original ingress destination/method/arguments/identity/expiry/nonce changed.");
-  hexBytes(r.nonce,32);if(bytesHex(requestIdOf(witnessRequestContent(r)))!==binding.request_id)throw Error("Original ingress request hash differs.");return binding;
+  const r=binding.request;if(!r||Object.keys(r).sort().join(",")!=="arg,canister_id,ingress_expiry,method_name,nonce,request_type,sender"||r.request_type!=="call"||r.canister_id!==Principal.from(destination).toText()||r.sender!==Principal.from(owner).toText()||r.method_name!==methodName||r.arg!==bytesHex(argument)||!/^[1-9]\d{0,19}$/.test(r.ingress_expiry)||BigInt(r.ingress_expiry)<=0n||BigInt(r.ingress_expiry)>0xffffffffffffffffn||typeof r.nonce!=="string"||![32,64].includes(r.nonce.length))throw Error("Original ingress destination/method/arguments/identity/expiry/nonce changed.");
+  hexBytes(r.nonce);if(bytesHex(requestIdOf(witnessRequestContent(r)))!==binding.request_id)throw Error("Original ingress request hash differs.");return binding;
 }
 async function witnessedUpdate(actor, methodName, args, includeSystemState, binding) {
   let agent = Actor.agentOf(actor);const canisterId = Actor.canisterIdOf(actor);
@@ -212,6 +212,10 @@ export async function createProvisioningActors(session, options = {}) {
   const config = runtimeConfiguration(options);
   const agent = await HttpAgent.create({ host: config.host, shouldFetchRootKey: config.shouldFetchRootKey, identity: session.signingIdentity, verifyQuerySignatures: true, retryTimes: 0 });
   session.validate();
+  return provisioningActorsForAgent(session,agent);
+}
+
+export function provisioningActorsForAgent(session,agent) {
   const actor = (factory, canisterId, extra = {}) => Actor.createActor(factory, { agent, canisterId, ...extra });
   if (session.profile === "FundProvisioning") return Object.freeze({
     ledger: actor(ledgerFactory, ICP_LEDGER_CANISTER_ID), cmc: actor(cmcFactory, CMC_CANISTER_ID), cycles: actor(cyclesFactory, CYCLES_LEDGER_CANISTER_ID),
