@@ -1,5 +1,5 @@
 import {spawn} from "node:child_process";
-import {resolve,join} from "node:path";
+import {extname,resolve,join} from "node:path";
 import {constants} from "node:fs";
 import {open} from "node:fs/promises";
 import {parseArgs} from "node:util";
@@ -62,6 +62,7 @@ async function approvedMainnetRun(dir,signed,principal) {
   if (!values.approval || values.interrupt || !/^[0-9a-f]{64}$/.test(values.creation ?? "")) {
     throw Error("Mainnet execution requires the reviewed creation ID and a separately approved funding record.");
   }
+  if (extname(values.approval) !== ".json") throw Error("The mainnet approval record must be JSON.");
   const raw = await readPrivate(resolve(values.approval));
   if (raw === undefined) throw Error("The separately approved funding record is missing.");
   const approval = JSON.parse(raw);

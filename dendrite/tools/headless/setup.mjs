@@ -1,5 +1,6 @@
-import {readFile} from "node:fs/promises";
-import {join} from "node:path";
+import {constants} from "node:fs";
+import {open} from "node:fs/promises";
+import {extname,join} from "node:path";
 import {Actor, Cbor, Certificate, HttpAgent, lookup_path, lookupResultToBuffer, reconstruct} from "@icp-sdk/core/agent";
 import {IDL} from "@icp-sdk/core/candid";
 import {Principal} from "@icp-sdk/core/principal";
@@ -37,11 +38,19 @@ function actor(agent,canisterId,methods) {
 export const stringify = value => JSON.stringify(value,(_,v) => typeof v === "bigint" ? v.toString() : v,2) + "\n";
 
 export async function artifact(file) {
-  const wasm = await readFile(file);
-  if (sha256Hex(wasm) !== bootstrapSha256 || wasm.length !== 1455731) {
-    throw Error("Bootstrap bytes do not match the qualified canonical artifact.");
+  if (extname(file) !== ".wasm") throw Error("Supply the exact qualified bootstrap Wasm file.");
+  const handle = await open(file,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size !== 1455731) throw Error("Wrong qualified bootstrap file or byte count.");
+    const wasm = await handle.readFile();
+    if (wasm.length !== 1455731 || sha256Hex(wasm) !== bootstrapSha256) {
+      throw Error("Bootstrap bytes do not match the qualified canonical artifact.");
+    }
+    return {wasm,manifest:{sha256:bootstrapSha256,bytes:wasm.length,wasm_path:"qualified-bootstrap"}};
+  } finally {
+    await handle.close();
   }
-  return {wasm,manifest:{sha256:bootstrapSha256,bytes:wasm.length,wasm_path:"qualified-bootstrap"}};
 }
 
 export async function checkManager(nns, principal, id) {

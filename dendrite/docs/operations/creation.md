@@ -37,6 +37,14 @@ certified CMC quote. It keeps the first draft and funding address stable when
 refreshing the quote. An operator must confirm the return destination and approve
 the exact funding and spend separately.
 
+After separate authorisation, `run-mainnet` takes the exact `--creation` and a
+private JSON `--approval` record. The record binds the plan digest, funding and
+return accounts, approved maximum wallet debit, and the original funding block,
+source account and deposit amount. Amounts are decimal e8s strings. The runner
+verifies the live manager role, exact funding transfer, fresh quote and approved
+ceiling before the first write. Funding is supplied by the operator. The runner
+stops at `RecoverableTestReady` with C under P’s control.
+
 The `review-local` and `run-local` commands require `--service <id>` and
 `--manager <id>` on a loopback replica. Pass the draft's ID to
 `run-local --creation <id>` after funding it locally. The CLI serializes
