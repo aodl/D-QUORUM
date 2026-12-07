@@ -70,6 +70,7 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
   async function run(operation,options){ensureActive();if(busy)throw Error("Another creation operation is in progress.");busy=true;const generation=epoch;notify();
     const check=()=>{if(epoch!==generation||!active)throw Error("Operation interrupted by sign-out or route change. Preserve its original recovery intent.");identity(options);};
     try{return await operation(check);}finally{try{await persist();}finally{busy=false;notify();}}}
+  const recoverableHeadless=forPlan=>transport.recoverableHeadless===true&&variant(forPlan.profile)==="RecoverableTest";
   async function preflight(forPlan=plan){const session=identity();const result=await creationPreflight(forPlan,{actor:await getNnsActor(),targetId:receipt?.neuron_id?BigInt(receipt.neuron_id):undefined});session.validate();return result;}
   function registrationEligible(n,economics){const dissolve=n.dissolve_state?.[0],remaining=dissolve?.DissolveDelaySeconds??(dissolve?.WhenDissolvedTimestampSeconds===undefined?undefined:dissolve.WhenDissolvedTimestampSeconds-nanos()/1_000_000_000n);
     return typeof remaining==="bigint"&&remaining>=creationVotingMinimum(economics)&&n.deciding_voting_power?.[0]>0n;}
@@ -78,11 +79,12 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
     const a=publicOnly?await publicReader():actorFor("FundProvisioning");
     const cyclesFee=await (publicOnly?a.cyclesFee():a.cycles.icrc1_fee());
     if(!publicOnly&&receipt&&confirmed("ConvertCycles")){const converted=confirmed("ConvertCycles");return {cyclesOnly:true,fee:null,cyclesFee,rate:converted.reviewed_conversion_rate===null?null:{timestamp_seconds:BigInt(converted.reviewed_quote_timestamp),xdr_permyriad_per_icp:BigInt(converted.reviewed_conversion_rate)},observedAt:BigInt(Math.floor(Date.now()/1000))};}
-    const [fee,rate]=await Promise.all(publicOnly?[a.icpFee(),a.quote()]:[a.ledger.icrc1_fee(),a.cmc.get_icp_xdr_conversion_rate()]);
-    const now=BigInt(Math.floor(Date.now()/1000));if(rate.data.timestamp_seconds>now+300n||rate.data.timestamp_seconds<now-300n||rate.data.xdr_permyriad_per_icp===0n)throw Error("Conversion quote is stale or unavailable; spending is blocked.");
-    const price={fee,cyclesFee,rate:rate.data,observedAt:now};
+    const rate=transport.readConversionRate??(publicOnly?()=>a.quote():()=>a.cmc.get_icp_xdr_conversion_rate());
+    const [fee,response]=await Promise.all([publicOnly?a.icpFee():a.ledger.icrc1_fee(),rate()]);
+    const now=BigInt(Math.floor(Date.now()/1000));if(response.data.timestamp_seconds>now+300n||response.data.timestamp_seconds<now-300n||response.data.xdr_permyriad_per_icp===0n)throw Error("Conversion quote is stale or unavailable; spending is blocked.");
+    const price={fee,cyclesFee,rate:response.data,observedAt:now};
     if(publicOnly||receipt?.version===3)return price;
-    const gross=(plan.funding_budget_e8s-2n*plan.icp_fee_e8s)*rate.data.xdr_permyriad_per_icp;return {...price,estimatedGrossCycles:gross,estimatedDepositCredit:gross-cyclesFee,estimatedRemainingCycles:gross-3n*cyclesFee-plan.provision_cycles};}
+    const gross=(plan.funding_budget_e8s-2n*plan.icp_fee_e8s)*response.data.xdr_permyriad_per_icp;return {...price,estimatedGrossCycles:gross,estimatedDepositCredit:gross-cyclesFee,estimatedRemainingCycles:gross-3n*cyclesFee-plan.provision_cycles};}
   const account=()=>({owner:plan.owner,subaccount:[fundingSubaccount(plan.owner,plan.creation_id)]});
   const confirmed=kind=>receipt.intents.find(i=>i.kind===kind&&i.state==="Confirmed");
   function requoteUnsent(request){
@@ -278,7 +280,7 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
       const allocation=capped?2_000_000_000_000n:input.provisionCycles;
       const cost=q?conversionCost(allocation,q):undefined;
       const terms=q?{stakeE8s:economics.neuron_minimum_stake_e8s,provisionCycles:allocation,provisionE8s:cost.current+(cost.current+19n)/20n}:input;
-      check();const next=createCreationPlan({...input,...terms,ledgerFeeE8s:q?.fee??economics.transaction_fee_e8s},getSession().principal,bindings,manifest);const capability=await(await getService()).controller_observation(0n);if(typeof capability?.Err?.InvalidNeuronId!=="string")throw Error("The paired stateless verifier lacks the required controller-history API. Creation is blocked before funding.");
+      check();const next=createCreationPlan({...input,...terms,ledgerFeeE8s:q?.fee??economics.transaction_fee_e8s},getSession().principal,bindings,manifest);if(!recoverableHeadless(next)){const capability=await(await getService()).controller_observation(0n);if(typeof capability?.Err?.InvalidNeuronId!=="string")throw Error("The paired stateless verifier lacks the required controller-history API. Creation is blocked before funding.");}
       const evidence=await preflight(next);check();plan=next;receipt=newCreationReceipt(plan,{capped});journalRevision=undefined;observed={preflight:evidence,quote:q};prepared=undefined;checkpointCreation(receipt,"Plan",{digest:receipt.plan_digest});});},
     async reviewUpdatedCosts(){return run(async check=>{
       identity();
@@ -332,16 +334,37 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
         if(!receipt.canister_id){try{observed.quote=await quote();observed.quoteError=undefined;}catch(error){observed.quote=undefined;observed.quoteError=String(error?.message??error).slice(0,300);}}}
       if(receipt.canister_id){if(!recoveryOnly)await verifyCreationProvenance();observed.system=await readSystem(ownCanister());if(recoveryOnly){observed.recoveryBound=false;await verifyC({installed:true});}if(capabilities.has("ManageBootstrap")&&sole(observed.system,plan.owner)){const status=await actorFor("ManageBootstrap").management.canister_status({canister_id:ownCanister()});observed.management=status;observed.stopped=variant(status.status)==="stopped";observed.running=variant(status.status)==="running";}
         if(observed.system.moduleHash&&same(observed.system.moduleHash,boundModule())&&capabilities.has("CallBootstrap")&&observed.running){await state();if(!recoveryOnly)observed.stakeBalance=await readStakeBalance(ownCanister(),plan.nonce);}
-        if(receipt.neuron_id&&(observed.state?.public_visibility_confirmed||(!observed.system.moduleHash&&receipt.sealed_witness))&&variant(observed.state?.phase)!=="Recovered"){observed.target=await target();if(!recoveryOnly)observed.report=await checkLive(await getService(),receipt.neuron_id);}}
+        if(receipt.neuron_id&&(observed.state?.public_visibility_confirmed||(!observed.system.moduleHash&&receipt.sealed_witness))&&variant(observed.state?.phase)!=="Recovered"){
+          observed.target=await target();
+          if(!recoveryOnly){
+            try{observed.report=await checkLive(await getService(),receipt.neuron_id);observed.verifierError=undefined;}
+            catch(error){
+              if(!recoverableHeadless(plan))throw error;
+              observed.report=undefined;
+              observed.verifierError=String(error?.message??error).slice(0,300);
+            }
+          }
+        }
+      }
       check();});},
-    async prepareProvisioning(){return run(async check=>{guard();if(receipt.canister_id)throw Error("Controller already exists; reconcile/install that exact canister.");if(receipt.intents.some(i=>i.kind==="ConvertCycles"&&i.references.refund_block))throw Error("CMC refunded this original conversion. Reconcile/return its remaining ICP; do not fund or create a replacement under an ambiguous identity.");await preflight();const q=await quote();observed.quote=q;observed.quoteError=undefined;check();const a=actorFor("FundProvisioning"),sub=fundingSubaccount(plan.owner,plan.creation_id);
-      if(!confirmed("PayConversion")){const {generation,spentFees}=await financialGeneration("PayConversion",a.ledger);const cost=conversionCost(plan.provision_cycles,q,spentFees),capped=receipt.version===3,amount=capped?cost.amount:plan.funding_budget_e8s-spentFees-2n*q.fee;
+    async prepareProvisioning(){return run(async check=>{guard();if(receipt.canister_id)throw Error("Controller already exists; reconcile/install that exact canister.");if(receipt.intents.some(i=>i.kind==="ConvertCycles"&&i.references.refund_block))throw Error("CMC refunded this original conversion. Reconcile/return its remaining ICP; do not fund or create a replacement under an ambiguous identity.");const payment=confirmed("PayConversion"),originalNotification=receipt.version===3&&recoverableHeadless(plan)&&payment&&!confirmed("ConvertCycles");
+      const currentPreflight=originalNotification?undefined:await preflight();
+      const q=originalNotification?{
+        cyclesFee:BigInt(payment.reviewed_cycles_fee),
+        rate:{xdr_permyriad_per_icp:BigInt(payment.reviewed_conversion_rate),timestamp_seconds:BigInt(payment.reviewed_quote_timestamp)},
+      }:await quote();
+      observed.quote=q;observed.quoteError=undefined;check();const a=actorFor("FundProvisioning"),sub=fundingSubaccount(plan.owner,plan.creation_id);
+      if(!payment){
+        if(recoverableHeadless(plan)&&(q.fee!==plan.icp_fee_e8s||q.fee!==currentPreflight.economics.transaction_fee_e8s)){
+          throw Error("Ledger or Governance fee changed from the reviewed funding terms; no new conversion payment is authorised.");
+        }
+        const {generation,spentFees}=await financialGeneration("PayConversion",a.ledger);const cost=conversionCost(plan.provision_cycles,q,spentFees),capped=receipt.version===3,amount=capped?cost.amount:plan.funding_budget_e8s-spentFees-2n*q.fee;
         if(cost.cumulative>plan.funding_budget_e8s)throw Error("The current quote exceeds your approved provisioning ceiling.");
         const balance=await a.ledger.icrc1_balance_of(account());
         if(balance<amount+2n*q.fee+(capped?plan.stake_e8s+2n*q.fee:0n))throw Error("Waiting for the full setup deposit at the current quote.");check();
         const args={from_subaccount:[sub],to:{owner:cmcId,subaccount:[principalSubaccount(plan.owner)]},fee:[q.fee],amount,memo:[Uint8Array.from([77,73,78,84,0,0,0,0])],created_at_time:[nanos()]};
         return paymentIntent("PayConversion",ICP_LEDGER_CANISTER_ID,args,creationArgumentTypes.transfer,async(check)=>{const result=(await dispatchFinancial("PayConversion",a.ledger,args,"icrc1_transfer",check)).value;const block=result.Ok??result.Err?.Duplicate?.duplicate_of;if(block===undefined)throw Error(JSON.stringify(result,(_,v)=>typeof v==="bigint"?String(v):v));await verifyPayment(block,args);return {block_id:String(block)};},`ICP source P/${bytesHex(sub)} → CMC/${bytesHex(principalSubaccount(plan.owner))}; amount ${amount} e8s; fee ${q.fee} e8s; reservation fee ${q.fee} e8s, prior attempt fees ${spentFees} e8s, generation ${generation}; maximum cumulative total ${plan.funding_budget_e8s} e8s.`,undefined,{fee:q.fee,generation,spentFees});}
-      if(!confirmed("ConvertCycles")){const payment=confirmed("PayConversion"),original=IDL.decode([creationArgumentTypes.transfer],hexBytes(payment.argument))[0];await verifyPayment(BigInt(payment.references.block_id),original);check();
+      if(!confirmed("ConvertCycles")){const original=IDL.decode([creationArgumentTypes.transfer],hexBytes(payment.argument))[0];await verifyPayment(BigInt(payment.references.block_id),original);check();
         const args={block_index:BigInt(payment.references.block_id),to_subaccount:[sub],deposit_memo:[plan.creation_id]};return makeIntent("ConvertCycles",CMC_CANISTER_ID,args,creationArgumentTypes.mint,async()=>{const r=await a.cmc.notify_mint_cycles(args);if(r.Err?.Refunded){const block=r.Err.Refunded.block_index[0];if(block===undefined)throw Error("CMC reports a refund without a recoverable block; keep the original notification unresolved.");
           await verifyCmcRefund(block,original);
           const error=Error("CMC refunded the original payment less its protocol charges. Conversion did not succeed; converted/spent costs are not an ICP refund.");error.knownRejected=true;error.references={refund_block:String(block)};throw error;}const minted=unwrap(r);observed.minted=minted;return {block_id:String(minted.block_index)};},`Convert original ICP block ${args.block_index}; credit only P/${bytesHex(sub)} on the Cycles Ledger. Spent/converted cycles are not an ICP refund.`);}
@@ -358,7 +381,7 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
       if(!request||request.intent.state!=="Prepared"||!approved||!guided&&!exported)throw Error("Save this exact recovery intent and explicitly confirm its request before signing.");
       guard(request.intent.id,{returnIcp:request.intent.kind==="ReturnIcp",recovery:["ReturnIcp","DisburseStake"].includes(request.intent.kind)});if(recoveryOnly)await state();
       validateCreationReceipt(JSON.parse(exportCreationReceipt(receipt)),bindings);
-      if(!["ReturnIcp","DisburseStake"].includes(request.intent.kind))await preflight();check();if(request.intent.kind==="DisburseStake"){await state();await target();}if(request.intent.kind==="Uninstall")await readiness({quiescent:true,intentId:request.intent.id});if(request.intent.kind==="ClearControllers")await readiness({codeRemoved:true,intentId:request.intent.id});
+      if(!["ReturnIcp","DisburseStake"].includes(request.intent.kind)&&!(receipt.version===3&&request.intent.kind==="ConvertCycles"&&recoverableHeadless(plan)))await preflight();check();if(request.intent.kind==="DisburseStake"){await state();await target();}if(request.intent.kind==="Uninstall")await readiness({quiescent:true,intentId:request.intent.id});if(request.intent.kind==="ClearControllers")await readiness({codeRemoved:true,intentId:request.intent.id});
       if(["Registration","Rehearsal"].includes(request.intent.kind)){const actor=await getNnsActor(),economics=await actor.get_network_economics_parameters(),fee=request.intent.kind==="Registration"?economics.reject_cost_e8s:economics.neuron_management_fee_per_proposal_e8s;
         if(fee!==request.nnsReview.reviewedFeeE8s)throw Error("Proposal fee changed; no submission occurred. Cancel the unsent request and review again.");
         const m=(await actor.list_neurons(listRequest(request.nnsReview.proposerManagerNeuronId))).full_neurons?.[0];

@@ -32,7 +32,7 @@ Internet Identity and its existing delegation scopes.
 
 Use `quote-mainnet --state <private-directory> --bootstrap <qualified-wasm>`
 for the signed, read-only quote before receiving a return address. It verifies the
-exact bootstrap bytes, manager authority and a fresh certified CMC quote without
+exact bootstrap bytes, the manager’s public known-neuron eligibility and observed role, and a fresh certified CMC quote without
 creating a plan or a funding address. The operator supplies a public ICP ledger
 account they control using `setup-mainnet --return-account <64-hex-account-id>`
 with the same state and bootstrap options. Setup checks the account checksum,
@@ -49,20 +49,37 @@ After separate authorisation, `run-mainnet` takes the exact `--creation` and a
 private JSON `--approval` record. The record binds the plan digest, funding and
 return accounts, approved maximum wallet debit, and the original funding block,
 source account and deposit amount. Amounts are decimal e8s strings. The runner
-reopens the matching draft and verifies the live manager role, exact funding
-transfer, fresh quote and approved ceiling before the first write. Funding is
+reopens the matching draft and verifies the original funding transfer and
+immutable ceiling. Before a new conversion payment, it independently verifies
+the certified CMC quote and current fees and checks current Governance
+economics and the exact public known manager. Existing payments keep their
+original account, fee, ingress identity and Ledger block. Funding is
 supplied by the operator. If an already completed deposit exceeds the wallet
 ceiling, `acceptedRecordedWalletDebitE8s` records separate operator approval of
 the exact ledger debit including its fee. The workflow spending cap still comes
 from the reviewed plan. The runner stops at `RecoverableTestReady` with C under
-P’s control and leaves unused ICP in the workflow account.
+P’s control and leaves unused ICP in the workflow account. C is the caller
+authorised by Governance to configure T. The qualified bootstrap independently
+requires P to be a controller or hotkey of at least one selected manager before
+it will claim or configure T. A public known-neuron entry only establishes eligibility.
+Read-only ingress reconciliation and notification of a verified original CMC
+payment can proceed while the manager role is unavailable. The headless signer cannot submit or vote on proposals. Its recoverable
+checkpoint uses certified controller and module state, replicated bootstrap
+status and direct Governance and ledger evidence. The verifier’s
+controller-history update remains part of browser creation and production
+finalisation. An unavailable live report is recorded separately from direct
+checkpoint evidence.
 
 The `review-local` and `run-local` commands require `--service <id>` and
 `--manager <id>` on a loopback replica. Pass the draft's ID to
 `run-local --creation <id>` after funding it locally. The CLI serializes
 processes with Linux flock and fsyncs each receipt before moving funds. Restart
-with the same state directory and creation ID. If the process interrupted a
-financial request, it reads the certified result for the saved ingress identity.
+with the same state directory and creation ID. Use `reconcile-mainnet` with the
+same mainnet approval, creation and bootstrap arguments, or `reconcile-local`
+with the same local arguments, to look up the saved financial ingress without
+new commitments. Reconciliation can update the local journal. Resume
+`run-mainnet` or `run-local` to notify the CMC about an original verified payment
+or to consider the next independently reviewed commitment.
 It stops if proof is unavailable. The local-only PocketIC fixture uses
 `--interrupt` to kill the runner after a certified transfer and before the
 receipt records its reply. `refresh-local` refreshes the same claimed neuron
@@ -380,6 +397,29 @@ rejection without execution. External errors (including Ledger failures), unknow
 codes and malformed replies retain the original effect and cannot authorise a
 replacement disbursement. Even an actual Ledger refusal may require external
 investigation when the public response does not prove its financial outcome.
+For a headless RecoverableTest, retain the original receipt and use the same
+dfx principal P. Before a separately authorised recovery, certify that C still
+runs the approved bootstrap with exactly P as controller. Read the owner-only
+bootstrap status at the original plan revision and check its creation ID,
+digest, nonce, C/T binding and fixed ICP return account against the receipt.
+Independently read Governance and the staking account. The creation runner
+ends at `RecoverableTestReady`. Recovery from a dfx-owned C needs a reviewed
+signing path limited to the original bootstrap and its recovery operations.
+
+Submit `StartDissolving` for that exact revision, then read Governance’s
+`WhenDissolvedTimestampSeconds`. For an untouched seven-day test, the timestamp
+is 604,800 seconds after Governance starts dissolution. Use the recorded
+timestamp and a fresh Governance observation to establish unlocked stake.
+Before disbursement, read cached stake, accrued neuron fees, the current
+Governance transaction fee, and the ledger staking balance. Review the expected
+return as cached stake less accrued neuron fees and the transaction fee.
+Journal the exact original `Disburse` request before dispatch, and verify the
+original ICP Ledger block against the Governance staking account, fixed return
+account, amount and fee. Retain any ambiguous outcome and reconcile its
+original ledger block through `ReconcileDisbursement`. Keep C with P and
+enough cycles to preserve recovery authority while evidence is pending. The
+native PocketIC lane exercises the delay using simulated network time.
+
 After code removal, bootstrap state
 is gone; after controller removal, routine creator recovery is gone. No developer
 or service recovery controller remains.

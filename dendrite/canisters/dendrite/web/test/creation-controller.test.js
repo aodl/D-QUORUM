@@ -8,7 +8,7 @@ import {Principal} from "@icp-sdk/core/principal";
 import {IDL} from "@icp-sdk/core/candid";
 import {Actor,HttpAgent,Certificate,Cbor,LookupPathStatus,requestIdOf} from "@icp-sdk/core/agent";
 import {createCreationController} from "../src/creation-controller.js";
-import {parseCreationPlan,planJson} from "../src/creation-plan.js";
+import {createCreationPlan,creationPreflight,parseCreationPlan,planJson} from "../src/creation-plan.js";
 import {hexBytes,legacyAccount,sha256Hex,bytesHex,stakingSubaccount} from "../src/creation-accounts.js";
 import {fundingSubaccount} from "../src/creation-accounts.js";
 import {creationArgumentTypes,witnessRequestContent,creationRequestBinding} from "../src/creation-protocol.js";
@@ -23,7 +23,7 @@ const owner=Ed25519KeyIdentity.generate().getPrincipal(),other=Ed25519KeyIdentit
 const cId="pi33i-pt777-77776-aaaaa-cai",bindings={origin:`http://${cId}.localhost:4943`,host:"http://127.0.0.1:4943",canisterId:cId,local:true};
 const input={profile:"RecoverableTest",managers:["11"],stakeIcp:"2",provisionIcp:"1",provisionCycles:"2000000000000"};
 const recordingWasm=Uint8Array.of(0,97,115,109,1,0,0,0);
-function fixture(shared,production=false,journal){
+function fixture(shared,production=false,journal,recoverableHeadless=false){
  globalThis.__DENDRITE_BOOTSTRAP_MANIFEST__={version:1,sha256:sha256Hex(recordingWasm),bytes:8,wasm_path:"/generated/bootstrap.test.wasm"};
  const state=shared??{certificates:new Map(),reservations:new Map(),approvalHashes:new Map(),principal:owner,expired:false,fee:10000n,balance:500000000n,transfers:[],mintCalls:[],mintEffects:0,rate:50000n,rateTimestamp:null,economicsReads:0,barrierAt:null,lostPayment:false,lostMint:false,blocks:new Map(),barrier:null};
  if(production){const id='hp4av-oiaaa-aaaar-qcaha-cai';state.bindings={local:false,canisterId:id,origin:`https://${id}.icp0.io`,host:'https://icp-api.io'};state.modules=Object.fromEntries(Object.entries(REVIEWED_MAINNET_PROTOCOL.modules).map(([id,entry])=>[id,entry.installed_gzip_sha256]));}
@@ -39,11 +39,11 @@ function fixture(shared,production=false,journal){
   icrc1_transfer:async args=>{if(state.paymentRefusal){if(state.paymentRefusal.BadFee)state.fee=state.paymentRefusal.BadFee.expected_fee;return {Err:state.paymentRefusal};}state.transfers.push(args);state.balance-=args.amount+args.fee[0];const block=7n;
    state.blocks.set(block,{transaction:{created_at_time:{timestamp_nanos:args.created_at_time[0]},icrc1_memo:args.memo,memo:0n,operation:[{Transfer:{from:legacyAccount(owner,args.from_subaccount[0]),to:legacyAccount(args.to.owner,args.to.subaccount[0]),amount:{e8s:args.amount},fee:{e8s:args.fee[0]}}}]}});
    if(state.lostPayment)throw Error("recording fault: transfer committed and reply lost");return {Ok:block};}};
- const actors={ledger,cmc:{get_icp_xdr_conversion_rate:async()=>({data:{timestamp_seconds:state.rateTimestamp??BigInt(Math.floor(Date.now()/1000)),xdr_permyriad_per_icp:state.rate}}),
+ const actors={ledger,cmc:{get_icp_xdr_conversion_rate:async()=>{if(state.quoteUnavailable)throw Error("CMC rate unavailable");return {data:{timestamp_seconds:state.rateTimestamp??BigInt(Math.floor(Date.now()/1000)),xdr_permyriad_per_icp:state.rate}};},
   notify_mint_cycles:async args=>{state.mintCalls.push(args);if(state.mintEffects===0)state.mintEffects++;if(state.lostMint)throw Error("recording fault: mint committed and reply lost");return {Ok:{block_index:8n,minted:4999500000000n,balance:4999500000000n}};}},
   cycles:{icrc1_fee:async()=>100000000n,icrc1_balance_of:async()=>4999500000000n}};
- const controller=createCreationController({bindings:activeBindings,journal,getSession:()=>({principal:state.principal,validate(){if(state.expired)throw Error("expired identity");}}),getNnsActor:async()=>gov,getService:async()=>({controller_observation:async()=>({Err:{InvalidNeuronId:"neuron ID must be non-zero"}})}),
-  transport:{provisioningReader:()=>({icpFee:ledger.icrc1_fee,quote:actors.cmc.get_icp_xdr_conversion_rate,cyclesFee:actors.cycles.icrc1_fee,fundingBalance:ledger.icrc1_balance_of}),financialWithWitness:async(actor,method,args,binding)=>{
+ const controller=createCreationController({bindings:activeBindings,journal,getSession:()=>({principal:state.principal,validate(){if(state.expired)throw Error("expired identity");}}),getNnsActor:async()=>gov,getService:async()=>recoverableHeadless?{}:{controller_observation:async()=>({Err:{InvalidNeuronId:"neuron ID must be non-zero"}})},
+  transport:{recoverableHeadless,provisioningReader:()=>({icpFee:ledger.icrc1_fee,quote:actors.cmc.get_icp_xdr_conversion_rate,cyclesFee:actors.cycles.icrc1_fee,fundingBalance:ledger.icrc1_balance_of}),financialWithWitness:async(actor,method,args,binding)=>{
     const type=method==='icrc2_approve'?creationArgumentTypes.approve:creationArgumentTypes.transfer,value=await actor[method](args),request=binding?.request??{request_type:'call',canister_id:'ryjl3-tyaaa-aaaaa-aaaba-cai',method_name:method,arg:bytesHex(IDL.encode([type],[args])),sender:owner.toText(),ingress_expiry:String(BigInt(Date.now()+300000)*1000000n),nonce:null};
     const errors={BadFee:IDL.Record({expected_fee:IDL.Nat}),InsufficientFunds:IDL.Record({balance:IDL.Nat}),TooOld:IDL.Null,CreatedInFuture:IDL.Record({ledger_time:IDL.Nat64}),Duplicate:IDL.Record({duplicate_of:IDL.Nat}),AllowanceChanged:IDL.Record({current_allowance:IDL.Nat}),Expired:IDL.Record({ledger_time:IDL.Nat64}),GenericError:IDL.Record({error_code:IDL.Nat,message:IDL.Text}),TemporarilyUnavailable:IDL.Null};
     const reply=IDL.encode([IDL.Variant({Ok:IDL.Nat,Err:IDL.Variant(errors)})],[value]),certificate=bytesHex(recordingCertificate(undefined,state.certificates.size+1));state.certificates.set(certificate,reply);state.certificateModules??=new Map();state.certificateModules.set(certificate,state.witnessModule??moduleHash('ryjl3-tyaaa-aaaaa-aaaba-cai'));
@@ -60,6 +60,47 @@ test("manager discovery joins authority and public catalogue metadata",async()=>
  assert.deepEqual(await f.controller.discoverManagers(),{complete:true,managers:[{id:"11",name:"Public manager"}]});
  f.gov.list_neurons=async()=>({full_neurons:[{id:[{id:11n}],controller:[other],hot_keys:[],visibility:[2]}],total_pages_available:[10n]});
  assert.deepEqual(await f.controller.discoverManagers(),{complete:false,managers:[]});
+});
+test("headless review skips the history API but retains the bootstrap manager role prerequisite",async()=>{
+ const headless=fixture(undefined,false,undefined,true);
+ const original=headless.gov.list_neurons;
+ headless.gov.list_neurons=async()=>({full_neurons:[
+  {id:[{id:11n}],controller:[other],hot_keys:[],visibility:[2],followees:[]}],total_pages_available:[1n]});
+ await assert.rejects(headless.controller.review(guidedInput),/no observed authority/);
+ headless.gov.list_neurons=original;
+ await headless.controller.review(guidedInput);
+ await headless.controller.connect("FundProvisioning");
+ headless.gov.get_neuron_info=async()=>({Ok:{id:[{id:12n}]}});
+ await assert.rejects(headless.controller.prepareProvisioning(),/wrong-ID manager/);
+ assert.equal(headless.state.transfers.length,0);
+});
+test("headless blocks a changed funding fee before any new conversion payment",async()=>{
+ const f=fixture(undefined,false,undefined,true);
+ await f.controller.review(guidedInput);
+ await f.controller.connect("FundProvisioning");
+ f.state.fee=20000n;
+ await assert.rejects(f.controller.prepareProvisioning(),/fee changed/);
+ assert.equal(f.controller.receipt.intents.length,0);
+ assert.equal(f.state.transfers.length,0);
+});
+for(const issue of ["stale","unavailable","over ceiling"])test(`headless original CMC payment survives a ${issue} quote and changed economics`,async()=>{
+ const f=fixture(undefined,false,undefined,true);
+ await f.controller.review(guidedInput);
+ await f.controller.connect("FundProvisioning");
+ await f.controller.prepareProvisioning();
+ await f.controller.dispatch({setup:true,confirmed:true});
+ const original=f.controller.receipt.intents[0];
+ f.state.minimum=300000000n;
+ f.state.fee=20000n;
+ if(issue==="stale")f.state.rateTimestamp=1n;
+ if(issue==="unavailable")f.state.quoteUnavailable=true;
+ if(issue==="over ceiling")f.state.rate=1n;
+ await f.controller.prepareProvisioning();
+ await f.controller.dispatch({setup:true,confirmed:true});
+ assert.equal(f.state.mintCalls[0].block_index,BigInt(original.references.block_id));
+ assert.equal(f.state.transfers.length,1);
+ assert.equal(f.controller.receipt.intents[1].state,"Confirmed");
+ await assert.rejects(f.controller.prepareProvisioning(),/below the current network minimum/);
 });
 test("a resumed creation resolves manager names with an ID fallback",async()=>{
  const f=fixture();await f.controller.review(guidedInput);
@@ -453,6 +494,15 @@ test('an original rejected dispatch reservation releases no money and an ambiguo
 });
 
 const productionInput={...input,profile:'ProductionCandidate',defaultNeuronId:'18422777432977120264',managers:['11','12','13','14','15'],committedTopics:[4],delegates:{4:['11','12','13']},metadata:{name:'Recording provisional candidate',description:'P retains replaceable code and authority',links:[]}};
+test("production still requires an observed manager role",async()=>{
+ const f=fixture();
+ const plan=createCreationPlan({...productionInput,ledgerFeeE8s:10000n},owner,bindings,globalThis.__DENDRITE_BOOTSTRAP_MANIFEST__);
+ f.gov.list_known_neurons=async()=>({known_neurons:[]});
+ f.gov.list_neurons=async args=>({full_neurons:args.neuron_ids.map(id=>({
+  id:[{id}],controller:[other],hot_keys:[],visibility:[2],followees:[[4,{followees:[{id:18422777432977120264n}]}]]
+ })),total_pages_available:[1n]});
+ await assert.rejects(creationPreflight(plan,{actor:f.gov}),/no observed authority/);
+});
 async function recordedProposalFixture(t,outcome,production=false,refusalCode=14){
  const f=await recoveryFixture(t,'pending',production?productionInput:input),s=f.bootstrapState,p=f.controller.plan,govId=Principal.fromText('rrkah-fqaaa-aaaaa-aaaaq-cai');
  s.pending=[];s.neuron_id=[600n];s.public_visibility_confirmed=true;s.phase=production?{AwaitingRegistration:null}:{RecoverableTestReady:null};f.controller.receipt.neuron_id='600';

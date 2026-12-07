@@ -158,6 +158,12 @@ fn real_pem_creation_resumes_certified_payment_and_refreshes_stake() {
     assert!(!reserved.is_null());
     let remaining: Nat = query(&pic, LEDGER, "icrc1_balance_of", fund.clone());
     assert!(remaining < Nat::from(200_000_000u64));
+    let recovered = success(run("reconcile-local", &["--creation", id]));
+    assert_eq!(recovered["intents"][0]["state"], "Confirmed");
+    assert_eq!(recovered["intents"].as_array().unwrap().len(), 1);
+    assert!(recovered["canister"].is_null());
+    let unchanged: Nat = query(&pic, LEDGER, "icrc1_balance_of", fund.clone());
+    assert_eq!(unchanged, remaining);
     let result = success(run("run-local", &["--creation", id]));
     let final_receipt = receipt();
     let reconciled = &final_receipt["intents"][0];
@@ -171,6 +177,10 @@ fn real_pem_creation_resumes_certified_payment_and_refreshes_stake() {
     );
     assert_eq!(final_receipt["intents"].as_array().unwrap().len(), 4);
     assert_eq!(result["phase"], "RecoverableTestReady");
+    let repeated = success(run("run-local", &["--creation", id]));
+    for field in ["canister", "neuron", "intents", "fundingBalance"] {
+        assert_eq!(repeated[field], result[field]);
+    }
     let canister = Principal::from_text(result["canister"].as_str().unwrap()).unwrap();
     let neuron_id: u64 = result["neuron"].as_str().unwrap().parse().unwrap();
     let reader = public_neuron(&pic, neuron_id);

@@ -104,6 +104,49 @@ export function verifyFundingTransfer(approval, quoted, transfer) {
   return deposit;
 }
 
+export async function readMainnetDraft(dir,principal,returnAccount) {
+  const raw = await readPrivate(join(dir,"mainnet-draft.json"));
+  if (raw === undefined) throw Error("The reviewed first-run draft is missing.");
+  const plan = parseCreationPlan(JSON.parse(raw),mainnet);
+  const address = operatorReturnAccount(principal,returnAccount,true);
+  if (plan.owner.toText() !== principal.toText() || bytesHex(plan.return_account) !== address ||
+      bytesHex(plan.bootstrap_sha256) !== bootstrapSha256 || plan.managers.length !== 1 ||
+      plan.managers[0] !== managerId || !("RecoverableTest" in plan.profile) || plan.provision_cycles !== allocation) {
+    throw Error("The saved draft differs from the approved mainnet bindings.");
+  }
+  const subaccount = fundingSubaccount(principal,plan.creation_id);
+  const fundingAccount = bytesHex(legacyAccount(principal,subaccount));
+  const maximumDeposit = plan.stake_e8s+plan.funding_budget_e8s+2n*plan.icp_fee_e8s;
+  const maximumWalletDebit = maximumDeposit+plan.icp_fee_e8s;
+  if (fundingAccount === address || maximumWalletDebit+2n*plan.icp_fee_e8s > maxEnvelope) {
+    throw Error("The reviewed accounts or wallet ceiling are outside the first-run bounds.");
+  }
+  return {plan,subaccount,creationId:bytesHex(plan.creation_id),planDigest:creationPlanDigest(plan),
+    funding:{legacy:fundingAccount,maximumDeposit},return:{legacy:address},
+    quote:{externalFundingFee:plan.icp_fee_e8s,maximumWalletDebit}};
+}
+
+async function verifyConversionRate(response,agent) {
+  const cmcId = Principal.fromText(CMC_CANISTER_ID);
+  const certificate = await Certificate.create({certificate:Uint8Array.from(response.certificate),rootKey:agent.rootKey,
+    principal:{canisterId:cmcId},agent});
+  const tree = Cbor.decode(response.hash_tree);
+  const commitment = lookupResultToBuffer(certificate.lookup_path(["canister",cmcId.toUint8Array(),"certified_data"]));
+  const rateLeaf = lookupResultToBuffer(lookup_path(["ICP_XDR_CONVERSION_RATE"],tree));
+  if (!commitment || bytesHex(commitment) !== bytesHex(await reconstruct(tree)) ||
+      !rateLeaf || bytesHex(rateLeaf) !== bytesHex(IDL.encode([rateType],[response.data]))) {
+    throw Error("The certified CMC witness does not bind the quoted rate.");
+  }
+}
+export async function certifiedConversionRate(agent) {
+  const cmc = actor(agent,CMC_CANISTER_ID,{get_icp_xdr_conversion_rate:query([],[
+    IDL.Record({data:rateType, hash_tree:IDL.Vec(IDL.Nat8),certificate:IDL.Vec(IDL.Nat8)}),
+  ])});
+  const response = await cmc.get_icp_xdr_conversion_rate();
+  await verifyConversionRate(response,agent);
+  return response;
+}
+
 export async function setupMainnet({principal,manifest,dir,returnAccount,quoteOnly=false,requireDraft=false,
   allowSignerDefault=false,maximumWalletDebitE8s}) {
   const address = quoteOnly ? undefined : operatorReturnAccount(principal,returnAccount,allowSignerDefault || requireDraft);
@@ -137,24 +180,11 @@ export async function setupMainnet({principal,manifest,dir,returnAccount,quoteOn
   ],[IDL.Nat])};
   const icp = actor(publicAgent,ICP_LEDGER_CANISTER_ID,ledgerReads);
   const cycles = actor(publicAgent,CYCLES_LEDGER_CANISTER_ID,ledgerReads);
-  const cmc = actor(publicAgent,CMC_CANISTER_ID,{get_icp_xdr_conversion_rate:query([],[
-    IDL.Record({data:rateType,
-      hash_tree:IDL.Vec(IDL.Nat8),certificate:IDL.Vec(IDL.Nat8)}),
-  ])});
   const [manager,economics,fee,cyclesFee,response] = await Promise.all([
-    checkManager(nns,principal,managerId),nns[economy](),icp.icrc1_fee(),cycles.icrc1_fee(),cmc.get_icp_xdr_conversion_rate(),
+    checkManager(nns,principal,managerId),nns[economy](),icp.icrc1_fee(),cycles.icrc1_fee(),certifiedConversionRate(publicAgent),
   ]);
+  if (!quoteOnly && !manager.accessible) throw Error("The qualified bootstrap requires current controller or hotkey authority on the manager.");
   const rate = response.data;
-  const cmcId = Principal.fromText(CMC_CANISTER_ID);
-  const certificate = await Certificate.create({certificate:Uint8Array.from(response.certificate),rootKey:publicAgent.rootKey,
-    principal:{canisterId:cmcId},agent:publicAgent});
-  const tree = Cbor.decode(response.hash_tree);
-  const commitment = lookupResultToBuffer(certificate.lookup_path(["canister",cmcId.toUint8Array(),"certified_data"]));
-  const rateLeaf = lookupResultToBuffer(lookup_path(["ICP_XDR_CONVERSION_RATE"],tree));
-  if (!commitment || bytesHex(commitment) !== bytesHex(await reconstruct(tree)) ||
-      !rateLeaf || bytesHex(rateLeaf) !== bytesHex(IDL.encode([rateType],[rate]))) {
-    throw Error("The certified CMC witness does not bind the quoted rate.");
-  }
   const now = new Date();
   const age = BigInt(Math.floor(now.getTime()/1000)) - rate.timestamp_seconds;
   if (age < -300n || age > 300n) throw Error("The latest on-chain CMC quote is outside the qualified 300-second window.");
@@ -177,7 +207,7 @@ export async function setupMainnet({principal,manifest,dir,returnAccount,quoteOn
     publicKeySha256:signer.fingerprint,manager,
     quote:{publishedAt:new Date(Number(rate.timestamp_seconds)*1000).toISOString(),ageSeconds:age,rate:rate.xdr_permyriad_per_icp,
       allocation,cyclesFeePerOperation:cyclesFee,cyclesFees:3n*cyclesFee,currentConversion:cost.amount,
-      nonRefundableAtQuote:cost.amount+4n*fee,
+      nonRefundableAtQuote:cost.amount+5n*fee,
       maximumConversionIncludingIcpFees:cap,stake,icpFeePerOperation:fee,
       setupFees:4n*fee,requiredDeposit:deposit,maximumDeposit:maxDeposit,externalFundingFee:fee,
       unusedIcpReturnFee:fee,stakeReturnFee:economics.transaction_fee_e8s,

@@ -6,7 +6,7 @@ import {join} from "node:path";
 import {Principal} from "@icp-sdk/core/principal";
 import {bytesHex,legacyAccount} from "../../canisters/dendrite/web/src/creation-accounts.js";
 import {createCreationPlan,creationPlanDigest,planJson} from "../../canisters/dendrite/web/src/creation-plan.js";
-import {allocation,bootstrapSha256,mainnet,managerId,operatorReturnAccount,setupMainnet,verifyFundingTransfer} from "./setup.mjs";
+import {allocation,bootstrapSha256,mainnet,managerId,operatorReturnAccount,readMainnetDraft,setupMainnet,verifyFundingTransfer} from "./setup.mjs";
 
 const signer = Principal.selfAuthenticating(Uint8Array.of(1));
 const operator = Principal.selfAuthenticating(Uint8Array.of(2));
@@ -78,4 +78,22 @@ test("only a separately approved exact historical wallet debit can exceed the de
   assert.throws(() => verifyFundingTransfer(accepted,quoted,{...transfer,fee:{e8s:10001n}}),
     /does not match its approved account, amount and fee/);
   assert.equal(quoted.quote.maximumWalletDebit,254033040n);
+});
+
+test("historical mainnet funding binds immutable terms without a live quote or fee", async () => {
+  const dir = await mkdtemp(join(tmpdir(),"dendrite-original-terms-"));
+  try {
+    const plan = reviewedPlan(destination);
+    await writeFile(join(dir,"mainnet-draft.json"),JSON.stringify(planJson(plan)),{mode:0o600,flag:"wx"});
+    const historical = await readMainnetDraft(dir,signer,destination);
+    assert.equal(historical.planDigest,creationPlanDigest(plan));
+    assert.equal(historical.quote.externalFundingFee,10000n);
+    assert.equal(historical.quote.maximumWalletDebit,255030000n);
+    assert.equal(historical.funding.maximumDeposit,255020000n);
+    assert.equal(historical.funding.legacy,bytesHex(legacyAccount(signer,historical.subaccount)));
+    await assert.rejects(readMainnetDraft(dir,operator,destination),/approved mainnet bindings/);
+    await assert.rejects(readMainnetDraft(dir,signer,bytesHex(legacyAccount(signer))),/approved mainnet bindings/);
+  } finally {
+    await rm(dir,{recursive:true,force:true});
+  }
 });

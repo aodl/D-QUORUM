@@ -15,12 +15,12 @@ const equal = (a,b) => Buffer.from(a).equals(Buffer.from(b));
 const text = value => Buffer.from(value).toString();
 
 export async function dfxPrincipal() {
-  const {stdout} = await run("dfx", ["identity","get-principal"], {env:dfxEnv});
+  const {stdout} = await run("dfx", ["--identity",identityName,"identity","get-principal"], {env:dfxEnv});
   return Principal.fromText(stdout.trim());
 }
 
 export async function dfxAccount(principal, subaccount) {
-  const args = ["ledger","account-id", "--of-principal", principal.toText()];
+  const args = ["--identity",identityName,"ledger","account-id", "--of-principal", principal.toText()];
   if (subaccount) args.push("--subaccount", Buffer.from(subaccount).toString("hex"));
   const {stdout} = await run("dfx", args, {env:dfxEnv});
   return stdout.trim();
@@ -83,7 +83,7 @@ async function capture(rootKey, args, matches, input) {
   try {
     const network = "http://127.0.0.1:" + server.address().port;
     await new Promise((resolve,reject) => {
-      const child = spawn("dfx", ["canister",...args,"--network",network], {
+      const child = spawn("dfx", ["--identity",identityName,"canister",...args,"--network",network], {
         env:dfxEnv, timeout:20_000, killSignal:"SIGKILL", stdio:["pipe","ignore","ignore"],
       });
       child.once("error",reject);
@@ -110,9 +110,9 @@ export function createDfxSigner({principal,rootKey,permit}) {
     fingerprint = proof.fingerprint;
     return proof;
   };
-  async function sign({request_type:type,canister_id:id,method_name:method,arg}) {
+  async function sign({request_type:type,canister_id:id,method_name:method,arg},staging=false) {
     const destination = id.toText();
-    permit({type,destination,method,arg});
+    permit({type,destination,method,arg,staging});
     const args = ["call",type === "call" ? "--async" : "--query","--type","raw","--argument-file","-",destination,method];
     const route = type === "call" ? "/call" : "/query";
     const envelope = await capture(rootKey,args,(content,url) =>
@@ -126,7 +126,7 @@ export function createDfxSigner({principal,rootKey,permit}) {
     getPrincipal:() => principal,
     get fingerprint() { return fingerprint; },
     async stage({destination,methodName,argument}) {
-      const envelope = await sign({request_type:"call",canister_id:Principal.from(destination),method_name:methodName,arg:argument});
+      const envelope = await sign({request_type:"call",canister_id:Principal.from(destination),method_name:methodName,arg:argument},true);
       const {requestId} = attest(envelope);
       staged.set(Buffer.from(requestId).toString("hex"),envelope);
       return envelope.content;
