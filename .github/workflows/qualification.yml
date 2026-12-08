@@ -240,6 +240,8 @@ jobs:
         run: |
           cargo fmt --manifest-path dendrite/Cargo.toml --all -- --check
           cargo clippy --locked --manifest-path dendrite/Cargo.toml -p dendrite-bootstrap --all-targets -- -D warnings
+      - if: matrix.suite == 'creation_pure'
+        run: node --test dendrite/tools/headless/lifecycle.test.mjs dendrite/tools/headless/setup.test.mjs
       - run: cargo run --locked -p xtask -- ${{ matrix.suite }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
