@@ -10,18 +10,22 @@ import {createAnonymousActor} from "../../canisters/dendrite/web/src/actor.js";
 import {CMC_CANISTER_ID, CYCLES_LEDGER_CANISTER_ID, ICP_LEDGER_CANISTER_ID, NNS_GOVERNANCE_CANISTER_ID} from "../../canisters/dendrite/web/src/auth.js";
 import {newCreationReceipt,exportCreationReceipt} from "../../canisters/dendrite/web/src/creation-receipt.js";
 import {createCreationController} from "../../canisters/dendrite/web/src/creation-controller.js";
-import {bytesHex} from "../../canisters/dendrite/web/src/creation-accounts.js";
+import {bytesHex,legacyAccount} from "../../canisters/dendrite/web/src/creation-accounts.js";
 import {creationArgumentTypes, creationFinancialWithWitness, creationRequestBinding, encodeBootstrapPlan, provisioningActorsForAgent,
   readCreationLedgerBlock, readCreationStakeBalance} from "../../canisters/dendrite/web/src/creation-protocol.js";
-import {createDfxSigner, dfxPrincipal} from "./dfx-signing.mjs";
-import {fileJournal,privateDirectory,readPrivate} from "./journal.mjs";
+import {createDfxSigner, dfxAccount, dfxPrincipal} from "./dfx-signing.mjs";
+import {atomicWrite,fileJournal,privateDirectory,readPrivate} from "./journal.mjs";
 import {artifact,certifiedConversionRate,checkManager,governanceReader,mainnet,managerId,readMainnetDraft,setupMainnet,stringify,verifyFundingTransfer} from "./setup.mjs";
+
+import {assertLifecycleSettled,bootstrapLifecycle,readLifecycle,transferLifecycle} from "./lifecycle.mjs";
 
 const {positionals:[command],values} = parseArgs({allowPositionals:true,options:{
   state:{type:"string"}, bootstrap:{type:"string"}, service:{type:"string"}, port:{type:"string"},
   manager:{type:"string"}, creation:{type:"string"}, approval:{type:"string"}, interrupt:{type:"boolean"},
-  "return-account":{type:"string"}, "allow-signer-default-return":{type:"boolean"}, "max-wallet-debit-e8s":{type:"string"},
+  block:{type:"string"}, "return-account":{type:"string"}, "allow-signer-default-return":{type:"boolean"}, "max-wallet-debit-e8s":{type:"string"},
 }});
+const lifecycleKinds = ["fund","return","contribute","dissolve","disburse"];
+const lifecycleKind = lifecycleKinds.find(kind => [kind+"-local",kind+"-mainnet"].includes(command));
 const commands = ["quote-mainnet","setup-mainnet","review-local","run-local","refresh-local","run-mainnet","reconcile-mainnet","reconcile-local"];
 const variant = value => Object.keys(value ?? {})[0];
 
@@ -60,11 +64,12 @@ function localBindings() {
 }
 
 async function approvedMainnetRun(dir,principal,{reconcileOnly}) {
-  if (!values.approval || values.interrupt || !/^[0-9a-f]{64}$/.test(values.creation ?? "")) {
+  if (values.interrupt || !/^[0-9a-f]{64}$/.test(values.creation ?? "")) {
     throw Error("Mainnet execution requires the reviewed creation ID and a separately approved funding record.");
   }
-  if (extname(values.approval) !== ".json") throw Error("The mainnet approval record must be JSON.");
-  const raw = await readPrivate(resolve(values.approval));
+  const path = values.approval ? resolve(values.approval) : join(dir,"self-funding-approval.json");
+  if (extname(path) !== ".json") throw Error("The mainnet approval record must be JSON.");
+  const raw = await readPrivate(path);
   if (raw === undefined) throw Error("The separately approved funding record is missing.");
   const approval = JSON.parse(raw);
   const quoted = await readMainnetDraft(dir,principal,approval.returnAccount);
@@ -80,14 +85,20 @@ async function approvedMainnetRun(dir,principal,{reconcileOnly}) {
     const block = await readCreationLedgerBlock(BigInt(approval.fundingBlock),{...mainnet,fetchRootKey:false});
     verifyFundingTransfer(approval,quoted,block.transaction.operation?.[0]?.Transfer);
   }
-  return quoted;
+  const funding = await readLifecycle(dir,"fund");
+  if (funding && (funding.state !== "Confirmed" || funding.block !== approval.fundingBlock ||
+      funding.sourceAccount !== approval.fundingSourceAccount || funding.amount !== approval.fundingDepositE8s ||
+      funding.planDigest !== quoted.planDigest)) throw Error("Approval does not match the original autonomous funding record.");
+  return {...quoted,selfFunded:Boolean(funding)};
 }
 
 async function runWorkflow(dir,signed,principal) {
-  const live = ["run-mainnet","reconcile-mainnet"].includes(command);
+  const live = command.endsWith("-mainnet");
   const reconcileOnly = ["reconcile-local","reconcile-mainnet"].includes(command);
   if (reconcileOnly && values.interrupt) throw Error("Reconciliation does not dispatch financial requests.");
-  const approval = live ? await approvedMainnetRun(dir,principal,{reconcileOnly}) : undefined;
+  const approval = live && lifecycleKind !== "fund" ? await approvedMainnetRun(dir,principal,{reconcileOnly}) : undefined;
+  const signerAccount = bytesHex(legacyAccount(principal));
+  const draft = live && lifecycleKind === "fund" ? await readMainnetDraft(dir,principal,signerAccount) : undefined;
   const bindings = live ? mainnet : localBindings();
   const manager = live ? managerId : BigInt(values.manager);
   const config = {...bindings,fetchRootKey:bindings.local};
@@ -96,9 +107,9 @@ async function runWorkflow(dir,signed,principal) {
     if (u.origin !== bindings.host) throw Error("The request escaped the configured replica.");
     return fetch(u,{...init,redirect:"error"});
   };
-  let controller;
+  let controller,lifecycleAuthorization;
   const base = await HttpAgent.create({host:bindings.host,shouldFetchRootKey:config.fetchRootKey,fetch:workflowFetch,retryTimes:0});
-  const signer = createDfxSigner({principal,rootKey:base.rootKey,permit({type,destination,method,arg,staging}) {
+  const signer = createDfxSigner({principal,rootKey:base.rootKey,permit({type,destination,method,arg,staging,staged}) {
     const receipt = controller?.receipt;
     const plan = controller?.plan;
     const c = receipt?.canister_id;
@@ -109,16 +120,19 @@ async function runWorkflow(dir,signed,principal) {
       [CMC_CANISTER_ID]:["get_icp_xdr_conversion_rate"],
     };
     if (reads[destination]?.includes(method) && (destination !== NNS_GOVERNANCE_CANISTER_ID || type === "query")) return;
+    if (type === "call" && lifecycleKind && lifecycleAuthorization?.destination === destination &&
+        lifecycleAuthorization.method === method && lifecycleAuthorization.argument === bytesHex(new Uint8Array(arg)) &&
+        (staging && !lifecycleAuthorization.dispatch || lifecycleAuthorization.dispatch && (staged || lifecycleAuthorization.reconcile))) return;
     if (type === "call" && !reconcileOnly && plan) {
       const encoded = bytesHex(new Uint8Array(arg));
       const intents = receipt.intents.filter(i => i.destination === destination);
-      if (method === "notify_mint_cycles" && intents.some(i => i.kind === "ConvertCycles" &&
+      if (!lifecycleKind && method === "notify_mint_cycles" && intents.some(i => i.kind === "ConvertCycles" &&
           i.state === "Unknown" && i.argument === encoded)) return;
       const writes = {
         [ICP_LEDGER_CANISTER_ID]:["icrc2_approve","icrc1_transfer"],
         [CYCLES_LEDGER_CANISTER_ID]:["icrc2_approve","create_canister"],
       };
-      if (writes[destination]?.includes(method) && (staging || intents.some(i => i.state === "Unknown" &&
+      if (!lifecycleKind && writes[destination]?.includes(method) && (staging || intents.some(i => i.state === "Unknown" &&
           (method === "icrc2_approve" ? i.dispatch_reservation?.argument === encoded :
             (method === "create_canister" ? i.kind === "CreateCanister" : ["PayConversion","PayStake"].includes(i.kind)) &&
             i.argument === encoded)))) return;
@@ -126,12 +140,13 @@ async function runWorkflow(dir,signed,principal) {
         if (method === "status" && IDL.decode([IDL.Nat64],arg)[0] === plan.revision) return;
         if (method === "advance") {
           const {revision,step} = IDL.decode([creationArgumentTypes.bootstrapAdvance],arg)[0];
-          if (revision === plan.revision && ["Claim","Configure"].includes(variant(step))) return;
+          if (revision === plan.revision && (!lifecycleKind && ["Claim","Configure"].includes(variant(step)) ||
+              lifecycleKind === "contribute" && variant(step) === "Claim" && lifecycleAuthorization?.refresh === true)) return;
         }
       }
       if (c && destination === "aaaaa-aa") {
         if (method === "canister_status" && IDL.decode([creationArgumentTypes.canister],arg)[0].canister_id.toText() === c) return;
-        if (method === "install_code") {
+        if (!lifecycleKind && method === "install_code") {
           const request = IDL.decode([creationArgumentTypes.install],arg)[0];
           if (request.canister_id.toText() === c && variant(request.mode) === "install" &&
               !request.sender_canister_version.length && Buffer.from(request.wasm_module).equals(signed.wasm) &&
@@ -197,7 +212,21 @@ async function runWorkflow(dir,signed,principal) {
       stake:controller.plan.stake_e8s,fee:controller.plan.icp_fee_e8s,provisioningCap:controller.plan.funding_budget_e8s};
   }
   const row = saved.find(entry => entry.id === values.creation);
-  if (!row && approval && !saved.length && !reconcileOnly) {
+  if (draft && (saved.length || draft.creationId !== values.creation)) throw Error("Autonomous funding needs the exact new, unused draft.");
+  if (draft) {
+    if (await dfxAccount(principal) !== signerAccount) throw Error("dfx default account does not match the plan.");
+    const actors = provisioningActorsForAgent({profile:"FundProvisioning"},agent);
+    const result = await transferLifecycle({dir,kind:"fund",plan:draft.plan,bindings,signer,block:values.block,...actors,
+      authorize:value => lifecycleAuthorization = value,readLedgerBlock:index => readCreationLedgerBlock(index,config),
+      checkFunding:() => setupMainnet({principal,manifest:signed.manifest,dir,returnAccount:signerAccount,requireDraft:true}),
+    });
+    const record = {planDigest:draft.planDigest,fundingAccount:draft.funding.legacy,returnAccount:signerAccount,
+      maximumWalletDebitE8s:String(draft.quote.maximumWalletDebit),fundingBlock:result.block,
+      fundingSourceAccount:result.sourceAccount,fundingDepositE8s:result.amount};
+    await atomicWrite(join(dir,"self-funding-approval.json"),stringify(record));
+    return result;
+  }
+  if (!row && approval && !saved.length && !reconcileOnly && !lifecycleKind) {
     const role = await checkManager(governance,principal,manager);
     if (!role.accessible) throw Error("The qualified bootstrap requires current controller or hotkey authority on the manager.");
     await controller.import(exportCreationReceipt(newCreationReceipt(approval.plan,{capped:true})));
@@ -216,6 +245,72 @@ async function runWorkflow(dir,signed,principal) {
   }
   checkJournal();
   await controller.connect("FundProvisioning");
+  if (lifecycleKind) {
+    const {plan,receipt} = controller;
+    if (bytesHex(plan.return_account) !== signerAccount || await dfxAccount(principal) !== signerAccount) {
+      throw Error("Headless lifecycle requires the immutable signer-default return account.");
+    }
+    const actors = provisioningActorsForAgent({profile:"FundProvisioning"},agent);
+    const ctx = {dir,kind:lifecycleKind,plan,bindings,agent,signer,controller,governance,...actors,
+      canister:receipt.canister_id ?? undefined,neuron:receipt.neuron_id ?? undefined,
+      authorize:value => lifecycleAuthorization = value,block:values.block,interrupt:!live && values.interrupt,
+      readLedgerBlock:index => readCreationLedgerBlock(index,config),
+      async checkFunding() {
+        const role = await checkManager(governance,principal,manager);
+        const economics = await governance.get_network_economics_parameters();
+        if (!role.accessible || economics.neuron_minimum_stake_e8s !== plan.stake_e8s ||
+            receipt.intents.length || receipt.canister_id) throw Error("Funding requires a new draft and current manager authority and stake.");
+      },
+    };
+    if (lifecycleKind === "fund") return transferLifecycle(ctx);
+    if (!ctx.canister || !ctx.neuron) throw Error("Lifecycle requires the original claimed C/T pair.");
+    for (const action of lifecycleKinds.filter(action => action !== lifecycleKind)) {
+      const previous = await readLifecycle(dir,action);
+      if (previous && previous.state !== "Confirmed") throw Error("Reconcile the original pending lifecycle operation first.");
+    }
+    await assertLifecycleSettled(ctx);
+    await controller.connect("ManageBootstrap");
+    await controller.connect("CallBootstrap");
+    await controller.refresh();
+    checkJournal();
+    const {observed} = controller;
+    const phase = variant(observed.state?.phase);
+    if (!observed.running || !["RecoverableTestReady","Recovering","Recovered"].includes(phase) ||
+        observed.state.pending.length && lifecycleKind !== "disburse") {
+      throw Error("Exact running bootstrap and settled configuration are required.");
+    }
+    const target = observed.target;
+    if (phase !== "Recovered") {
+      const following = target?.followees.filter(([,entry]) => entry.followees.length);
+      if (target?.visibility[0] !== 2 || target.hot_keys.length || target.not_for_profit ||
+          following.length !== 1 || following[0][0] !== 1 || following[0][1].followees.length !== 1 ||
+          following[0][1].followees[0].id !== manager) throw Error("Actual test-neuron configuration differs from its plan.");
+    }
+    if (["dissolve","disburse"].includes(lifecycleKind)) {
+      return bootstrapLifecycle({...ctx,bootstrap:provisioningActorsForAgent({profile:"CallBootstrap",bootstrapCanisterId:ctx.canister},agent).bootstrap});
+    }
+    if (lifecycleKind === "return") return transferLifecycle(ctx);
+    if (live && !approval.selfFunded) throw Error("Contribution is limited to the autonomous creation.");
+    if (phase !== "RecoverableTestReady" ||
+        target.dissolve_state[0]?.DissolveDelaySeconds !== plan.lock_seconds ||
+        !await readLifecycle(dir,"contribute") &&
+          (target.cached_neuron_stake_e8s !== plan.stake_e8s || observed.stakeBalance !== plan.stake_e8s)) {
+      throw Error("Contribution requires the unchanged test checkpoint and its exact initial stake.");
+    }
+    const result = await transferLifecycle(ctx);
+    await controller.refresh();
+    const expected = plan.stake_e8s + BigInt(result.amount);
+    if (controller.observed.stakeBalance !== expected) throw Error("Ledger balance is not the original stake plus the verified contribution.");
+    if (controller.observed.target.cached_neuron_stake_e8s !== expected) {
+      lifecycleAuthorization = {refresh:true};
+      await controller.advance({Claim:null});
+      await controller.refresh();
+    }
+    checkJournal();
+    if (controller.observed.target.cached_neuron_stake_e8s !== expected || controller.receipt.neuron_id !== ctx.neuron ||
+        variant(controller.observed.state.phase) !== "RecoverableTestReady") throw Error("Contribution did not refresh the original neuron.");
+    return {...result,canister:ctx.canister,neuron:ctx.neuron,ledgerStake:String(expected),governanceStake:String(expected)};
+  }
   if (command === "run-local" || live || reconcileOnly) {
     const pending = controller.receipt.intents.find(intent => ["Unknown","Prepared"].includes(intent.state));
     if (pending?.state === "Prepared" && !["ConvertCycles","PayConversion","CreateCanister","PayStake"].includes(pending.kind)) {
@@ -284,13 +379,18 @@ async function runWorkflow(dir,signed,principal) {
 }
 
 try {
-  if (!commands.includes(command) || !values.state || !values.bootstrap) {
-    throw Error("Usage: node create.mjs <quote-mainnet|setup-mainnet|review-local|run-local|refresh-local|run-mainnet|reconcile-mainnet|reconcile-local> --state <0700 directory> --bootstrap <qualified Wasm> [local options]");
+  if ((!commands.includes(command) && !lifecycleKind) || !values.state || !values.bootstrap) {
+    throw Error("Usage: node create.mjs <command> --state <0700 directory> --bootstrap <qualified Wasm>. See docs/operations/creation.md.");
   }
   if (command.endsWith("-mainnet") && [values.service,values.port,values.manager,values.interrupt].some(value => value !== undefined)) {
     throw Error("Mainnet commands use the fixed replica, service and manager. Local overrides are unsupported.");
   }
-  if (values.approval !== undefined && !["run-mainnet","reconcile-mainnet"].includes(command)) {
+  if (lifecycleKind && !/^[0-9a-f]{64}$/.test(values.creation ?? "")) throw Error("Lifecycle commands require the exact creation ID.");
+  if (values.block !== undefined && (!lifecycleKind || lifecycleKind === "dissolve" || !/^(0|[1-9][0-9]{0,19})$/.test(values.block))) {
+    throw Error("An original Ledger block is supported only for lifecycle reconciliation.");
+  }
+  if (values.approval !== undefined && !["run-mainnet","reconcile-mainnet"].includes(command) &&
+      !(command.endsWith("-mainnet") && lifecycleKind && lifecycleKind !== "fund")) {
     throw Error("Funding approval is only supported for mainnet execution or reconciliation.");
   }
   const setupOptions = ["return-account","allow-signer-default-return","max-wallet-debit-e8s"];

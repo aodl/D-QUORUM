@@ -179,7 +179,7 @@ export async function verifyCreationWitness(witness, { agent, canisterId, owner,
   if(methodName==="manage_neuron"&&target.toText()!==NNS_GOVERNANCE_CANISTER_ID)throw Error("Proposal proof destination is not Governance.");
   if (request.request_type !== "call" || request.method_name !== methodName || request.canister_id.toText() !== target.toText()
     || request.sender.toText() !== Principal.from(owner).toText() || bytesHex(id) !== witness.request_id
-    || !["create_canister", "status", "manage_neuron", "icrc1_transfer", "icrc2_approve"].includes(methodName)) throw Error("Creation witness request binding failed.");
+    || !["create_canister", "status", "advance", "manage_neuron", "icrc1_transfer", "icrc2_approve"].includes(methodName)) throw Error("Creation witness request binding failed.");
   // Historical authenticity and current authority use separate clocks. Parse
   // the signed time only to anchor this certificate's verification; it acquires
   // authority only after BLS and delegated canister-range checks succeed. A new
@@ -199,7 +199,7 @@ export async function verifyCreationWitness(witness, { agent, canisterId, owner,
     if (value.status !== LookupPathStatus.Found || !(value.value instanceof Uint8Array)) throw Error("Creation reply is absent from certified history.");return value.value; };
   if (new TextDecoder().decode(found("status")) !== "replied") throw Error("Creation request has no certified successful reply.");
   if(["icrc1_transfer","icrc2_approve"].includes(methodName)&&![ICP_LEDGER_CANISTER_ID,CYCLES_LEDGER_CANISTER_ID].includes(target.toText()))throw Error("Financial proof destination is outside the reviewed Ledgers.");
-  const factory = ["icrc1_transfer","icrc2_approve"].includes(methodName) ? ledgerFactory : methodName === "status" ? bootstrapFactory : methodName === "manage_neuron" ? nnsFactory : cyclesFactory;
+  const factory = ["icrc1_transfer","icrc2_approve"].includes(methodName) ? ledgerFactory : ["status","advance"].includes(methodName) ? bootstrapFactory : methodName === "manage_neuron" ? nnsFactory : cyclesFactory;
   const signature = factory({ IDL })._fields.find(([name]) => name === methodName)[1];
   const args = IDL.decode(signature.argTypes, request.arg), value = IDL.decode(signature.retTypes, found("reply"))[0];
   return { args, value, system: includeSystemState && (methodName!=="manage_neuron"||value.command?.[0]?.Error) ? normalizeCertifiedCanisterState(certificate, target) : undefined };

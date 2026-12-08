@@ -57,7 +57,30 @@ original account, fee, ingress identity and Ledger block. Funding is
 supplied by the operator. If an already completed deposit exceeds the wallet
 ceiling, `acceptedRecordedWalletDebitE8s` records separate operator approval of
 the exact ledger debit including its fee. The workflow spending cap still comes
-from the reviewed plan. The runner stops at `RecoverableTestReady` with C under
+from the reviewed plan.
+
+For autonomous funding, first use `setup-mainnet` with the exact signer
+default account, `--allow-signer-default-return`, and a separate private
+directory for the new creation. Then run `fund-mainnet --creation <id>` with
+the same state directory and qualified bootstrap. It checks the current quote,
+fees, authority and available signer balance. The deposit covers the reviewed
+ceiling and leaves enough source ICP for a separate 0.01 ICP contribution and
+its fee. It records the exact transfer identity before sending and creates
+`self-funding-approval.json` after proving the original Ledger transaction.
+`run-mainnet` uses that record by default. Externally funded plans continue to
+supply `--approval` explicitly.
+
+Use one authoritative state directory, including its per-operation
+`lifecycle-*.json` files. A restored copy replaces a lost directory and must
+include its newest operation files. Local copies are for review while the
+authoritative directory is active. The existing flock serializes operations in
+that directory. Re-run the same command after an interruption to inspect the
+original signed request outcome. For a pruned Ledger reply, the optional
+`--block <original-ledger-index>` verifies its exact transaction, including
+source, recipient, amount, fee, memo and Ledger timestamp. An unresolved
+operation stays reserved even if the Ledger's deduplication window has passed.
+
+The runner stops at `RecoverableTestReady` with C under
 P’s control and leaves unused ICP in the workflow account. C is the caller
 authorised by Governance to configure T. The qualified bootstrap independently
 requires P to be a controller or hotkey of at least one selected manager before
@@ -83,7 +106,18 @@ or to consider the next independently reviewed commitment.
 It stops if proof is unavailable. The local-only PocketIC fixture uses
 `--interrupt` to kill the runner after a certified transfer and before the
 receipt records its reply. `refresh-local` refreshes the same claimed neuron
-after an independent contribution. The runner does not initiate dissolution.
+after an independent contribution. The creation commands end at the recoverable checkpoint. The separately
+invoked lifecycle commands use the same bootstrap, state and creation ID.
+`return-mainnet` requires all four provisioning intents and their certified
+reservations to be settled. It can return residual ICP only to the existing
+signer-default account bound into the plan. `contribute-mainnet` is limited to an
+autonomously funded creation and sends one 0.01 ICP payment from the signer
+default account, then refreshes the same neuron. `dissolve-mainnet` durably binds
+the exact bootstrap request and records Governance's actual unlock timestamp.
+`disburse-mainnet` requires a fresh dissolved-state read and an exact fee
+agreement. If the original disbursement response is lost, rerun the same command
+or supply its Ledger block with `--block` to reconcile through the bootstrap.
+The same commands ending in `-local` support the loopback protocol fixtures.
 
 ## Profiles and a reviewed plan
 
@@ -403,8 +437,8 @@ runs the approved bootstrap with exactly P as controller. Read the owner-only
 bootstrap status at the original plan revision and check its creation ID,
 digest, nonce, C/T binding and fixed ICP return account against the receipt.
 Independently read Governance and the staking account. The creation runner
-ends at `RecoverableTestReady`. Recovery from a dfx-owned C needs a reviewed
-signing path limited to the original bootstrap and its recovery operations.
+ends at `RecoverableTestReady`. The separate headless recovery commands limit
+signing to the exact original bootstrap and its bounded recovery operations.
 
 Submit `StartDissolving` for that exact revision, then read Governance’s
 `WhenDissolvedTimestampSeconds`. For an untouched seven-day test, the timestamp

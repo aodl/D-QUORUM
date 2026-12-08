@@ -151,15 +151,15 @@ export function createDfxSigner({principal,rootKey,permit}) {
       }
       // HttpAgent also supplies a generated nonce for ordinary updates. Only
       // the financial methods must match a pre-journaled dfx envelope.
-      if (body.request_type === "call" && exactFinancial.has(body.method_name)) {
+      if (body.request_type === "call") {
         const id = Buffer.from(requestIdOf(body)).toString("hex");
         const envelope = staged.get(id);
         if (envelope) {
-          permit({type:"call",destination:body.canister_id.toText(),method:body.method_name,arg:body.arg});
+          permit({type:"call",destination:body.canister_id.toText(),method:body.method_name,arg:body.arg,staged:true});
           staged.delete(id);
           return {...rest,body:envelope};
         }
-        throw Error("The original financial ingress is absent from process memory. Reconcile its certified status.");
+        if (exactFinancial.has(body.method_name)) throw Error("The original financial ingress is absent from process memory. Reconcile its certified status.");
       }
       return {...rest,body:await sign(body)};
     },

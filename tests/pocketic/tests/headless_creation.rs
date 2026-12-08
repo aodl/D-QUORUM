@@ -129,13 +129,45 @@ fn real_pem_creation_resumes_certified_payment_and_refreshes_stake() {
         owner,
         subaccount: Some(sub),
     };
-    let funding_block = transfer(fund.clone(), 200_000_000);
+    let insufficient = run("fund-local", &["--creation", id]);
+    assert!(!insufficient.status.success());
+    let failure = String::from_utf8_lossy(&insufficient.stderr);
+    assert!(failure.contains("outside this plan"), "{failure}");
+    let unfunded: Nat = query(&pic, LEDGER, "icrc1_balance_of", fund.clone());
+    assert_eq!(unfunded, Nat::from(0u64));
+    transfer(
+        l::Account {
+            owner,
+            subaccount: None,
+        },
+        200_000_000,
+    );
+    let interrupted_funding = run("fund-local", &["--creation", id, "--interrupt"]);
+    assert_eq!(
+        interrupted_funding.status.signal(),
+        Some(9),
+        "{}",
+        String::from_utf8_lossy(&interrupted_funding.stderr)
+    );
+    let funding = success(run("fund-local", &["--creation", id]));
+    assert_eq!(
+        funding["sourceAccount"],
+        hex::encode(l::account_id(owner, None))
+    );
+    let funded: Nat = query(&pic, LEDGER, "icrc1_balance_of", fund.clone());
+    let repeat_funding = success(run("fund-local", &["--creation", id]));
+    assert_eq!(repeat_funding["block"], funding["block"]);
+    let still_funded: Nat = query(&pic, LEDGER, "icrc1_balance_of", fund.clone());
+    assert_eq!(still_funded, funded);
+    let funding_block = funding["block"].as_str().unwrap();
     let receipt_path = fs::read_dir(&state)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "json")
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with(&format!("-{id}.json"))
         })
         .unwrap();
     let receipt = || {
@@ -157,7 +189,7 @@ fn real_pem_creation_resumes_certified_payment_and_refreshes_stake() {
     let reserved = original["dispatch_reservation"]["block_id"].clone();
     assert!(!reserved.is_null());
     let remaining: Nat = query(&pic, LEDGER, "icrc1_balance_of", fund.clone());
-    assert!(remaining < Nat::from(200_000_000u64));
+    assert!(remaining < funded);
     let recovered = success(run("reconcile-local", &["--creation", id]));
     assert_eq!(recovered["intents"][0]["state"], "Confirmed");
     assert_eq!(recovered["intents"].as_array().unwrap().len(), 1);
@@ -203,29 +235,66 @@ fn real_pem_creation_resumes_certified_payment_and_refreshes_stake() {
         result["returnAccount"],
         hex::encode(l::account_id(owner, None))
     );
-    let stake = l::Account {
-        owner: Principal::from_text(result["stakeAccount"]["owner"].as_str().unwrap()).unwrap(),
-        subaccount: Some(
-            hex::decode(result["stakeAccount"]["subaccount"].as_str().unwrap()).unwrap(),
-        ),
-    };
-    let contribution = transfer(stake, 1_000_000);
+    let interrupted_contribution = run("contribute-local", &["--creation", id, "--interrupt"]);
+    assert_eq!(
+        interrupted_contribution.status.signal(),
+        Some(9),
+        "{}",
+        String::from_utf8_lossy(&interrupted_contribution.stderr)
+    );
     assert_eq!(
         public_neuron(&pic, neuron_id).cached_neuron_stake_e8s,
         100_000_000
     );
-    let refreshed = success(run("refresh-local", &["--creation", id]));
+    let refreshed = success(run("contribute-local", &["--creation", id]));
+    let contribution = refreshed["block"].as_str().unwrap();
     assert_eq!(refreshed["neuron"], result["neuron"]);
     assert_eq!(refreshed["governanceStake"], "101000000");
     assert_eq!(refreshed["ledgerStake"], "101000000");
+    let repeat_contribution = success(run("contribute-local", &["--creation", id]));
+    assert_eq!(repeat_contribution["block"], refreshed["block"]);
     assert_eq!(
         public_neuron(&pic, neuron_id).cached_neuron_stake_e8s,
         101_000_000
     );
-    assert_eq!(refreshed["intents"], result["intents"]);
+
+    let interrupted_return = run("return-local", &["--creation", id, "--interrupt"]);
+    assert_eq!(
+        interrupted_return.status.signal(),
+        Some(9),
+        "{}",
+        String::from_utf8_lossy(&interrupted_return.stderr)
+    );
+    let returned = success(run("return-local", &["--creation", id]));
+    assert_eq!(returned["sourceAfter"], "0");
+    assert_eq!(returned["destinationAccount"], result["returnAccount"]);
+    assert_eq!(
+        success(run("return-local", &["--creation", id]))["block"],
+        returned["block"]
+    );
+
+    let interrupted_dissolve = run("dissolve-local", &["--creation", id, "--interrupt"]);
+    assert_eq!(
+        interrupted_dissolve.status.signal(),
+        Some(9),
+        "{}",
+        String::from_utf8_lossy(&interrupted_dissolve.stderr)
+    );
+    let dissolving = success(run("dissolve-local", &["--creation", id]));
+    assert_eq!(
+        success(run("dissolve-local", &["--creation", id]))["unlock"],
+        dissolving["unlock"]
+    );
+    let locked = run("disburse-local", &["--creation", id]);
+    assert!(!locked.status.success());
+    assert!(
+        String::from_utf8_lossy(&locked.stderr)
+            .contains("has not independently established unlock")
+    );
+    assert_eq!(receipt()["intents"], final_receipt["intents"]);
     println!(
         "local funding block {funding_block}; SIGKILL exit 137; certified conversion ID {} re-used; independent contribution block {contribution}\n{}",
-        refreshed["intents"][0]["requestId"],
+        result["intents"][0]["requestId"],
         serde_json::to_string_pretty(&refreshed).unwrap()
     );
 }
