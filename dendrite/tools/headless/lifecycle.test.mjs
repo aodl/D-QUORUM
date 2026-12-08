@@ -8,11 +8,11 @@ import {join} from "node:path";
 import test from "node:test";
 import {IDL} from "@icp-sdk/core/candid";
 import {Principal} from "@icp-sdk/core/principal";
-import {ICP_LEDGER_CANISTER_ID} from "../../canisters/dendrite/web/src/auth.js";
-import {bytesHex,fundingSubaccount,legacyAccount,sha256Hex,hexBytes} from "../../canisters/dendrite/web/src/creation-accounts.js";
+import {ICP_LEDGER_CANISTER_ID,NNS_GOVERNANCE_CANISTER_ID} from "../../canisters/dendrite/web/src/auth.js";
+import {bytesHex,fundingSubaccount,legacyAccount,sha256Hex,hexBytes,stakingSubaccount} from "../../canisters/dendrite/web/src/creation-accounts.js";
 import {createCreationPlan,creationPlanDigest} from "../../canisters/dendrite/web/src/creation-plan.js";
 import {creationArgumentTypes,creationRequestBinding} from "../../canisters/dendrite/web/src/creation-protocol.js";
-import {assertLifecycleSettled,transferLifecycle,verifyLifecycleTransfer} from "./lifecycle.mjs";
+import {assertLifecycleSettled,bootstrapLifecycle,transferLifecycle,verifyLifecycleTransfer} from "./lifecycle.mjs";
 import {bootstrapSha256,mainnet} from "./setup.mjs";
 
 const owner = Principal.selfAuthenticating(Uint8Array.from([10,20]));
@@ -75,6 +75,43 @@ test("an unsettled original provisioning intent blocks return before touching a 
   const intents = ["PayConversion","ConvertCycles","CreateCanister","PayStake"].map((kind,index) =>
     ({kind,state:index===1?"Unknown":"Confirmed",references:{block_id:String(index)}}));
   await assert.rejects(assertLifecycleSettled({controller:{receipt:{intents},plan}}),/conclusively settled/);
+});
+
+test("disbursement recovery requires the original Ledger block and independent final Governance stake",async t => {
+  const dir = await mkdtemp(join(tmpdir(),"dendrite-disbursement-"));
+  t.after(()=>rm(dir,{recursive:true}));
+  const canister = Principal.selfAuthenticating(Uint8Array.of(21));
+  const neuron = "42";
+  const sub = stakingSubaccount(canister,plan.nonce);
+  const review = {amount:"99990000",fee:"10000",unlock:"1797371499"};
+  const args = {revision:plan.revision,step:{Disburse:{expected_amount_e8s:BigInt(review.amount),
+    expected_fee_e8s:BigInt(review.fee)}}};
+  const binding = creationRequestBinding({owner,destination:canister.toText(),methodName:"advance",
+    argument:IDL.encode([creationArgumentTypes.bootstrapAdvance],[args]),nonce:new Uint8Array(16)});
+  const file = join(dir,"lifecycle-disburse.json");
+  await writeFile(file,JSON.stringify({...record,kind:"disburse",canister:canister.toText(),neuron,review,binding}),{mode:0o600});
+  const info = {Ok:{id:[{id:42n}],state:3,retrieved_at_timestamp_seconds:1797371500n}};
+  const target = {id:[{id:42n}],controller:[canister],account:sub,cached_neuron_stake_e8s:0n};
+  const governance = {get_neuron_info:async () => info,list_neurons:async () => ({full_neurons:[target]})};
+  const transfer = {from:legacyAccount(Principal.fromText(NNS_GOVERNANCE_CANISTER_ID),sub),
+    to:legacyAccount(owner),amount:{e8s:BigInt(review.amount)},fee:{e8s:BigInt(review.fee)}};
+  const ctx = {dir,kind:"disburse",plan,bindings:mainnet,canister:canister.toText(),neuron,governance,
+    controller:{refresh:async () => {},observed:{running:true,state:{phase:{Recovered:null},pending:[],disbursement_block:[17n]}}},
+    ledger:{icrc1_balance_of:async account => account.subaccount.length ? 0n : BigInt(review.amount)},
+    readLedgerBlock:async index => {assert.equal(index,17n);return {transaction:{operation:[{Transfer:transfer}]}};}};
+  transfer.to = legacyAccount(canister);
+  await assert.rejects(bootstrapLifecycle(ctx),/differs from the reviewed staking/);
+  transfer.to = legacyAccount(owner);
+  target.cached_neuron_stake_e8s = 1n;
+  await assert.rejects(bootstrapLifecycle(ctx),/Governance has not confirmed/);
+  target.cached_neuron_stake_e8s = 0n;
+  const recovered = await bootstrapLifecycle(ctx);
+  assert.equal(recovered.block,"17");
+  assert.equal(recovered.requestId,binding.request_id);
+  assert.equal(recovered.governanceStake,"0");
+  assert.deepEqual(await bootstrapLifecycle(ctx),recovered);
+  governance.get_neuron_info = async () => ({Err:{error_type:4}});
+  assert.equal((await bootstrapLifecycle(ctx)).governanceStake,"neuron absent");
 });
 
 test("a second CLI process cannot use a locked receipt directory",async t => {

@@ -13,6 +13,8 @@ import {stringify} from "./setup.mjs";
 const now = () => BigInt(Date.now()) * 1_000_000n;
 const governance = Principal.fromText(NNS_GOVERNANCE_CANISTER_ID);
 const contribution = 1_000_000n;
+const dissolvedNeuronState = 3;
+const governanceNotFound = 4;
 const outcome = value => Object.keys(value ?? {})[0];
 const same = (a,b) => bytesHex(a) === bytesHex(b);
 const plain = account => bytesHex(legacyAccount(account.owner,account.subaccount[0]));
@@ -220,7 +222,7 @@ export async function bootstrapLifecycle(ctx) {
       nns.get_network_economics_parameters(),ledger.icrc1_fee()]);
     const info = result.Ok, timestamp = target.dissolve_state[0]?.WhenDissolvedTimestampSeconds;
     if (phase !== "Recovering" || info?.id?.[0]?.id !== BigInt(neuron) || typeof timestamp !== "bigint" ||
-        info.retrieved_at_timestamp_seconds < timestamp || info.state !== 3 ||
+        info.retrieved_at_timestamp_seconds < timestamp || info.state !== dissolvedNeuronState ||
         economics.transaction_fee_e8s !== ledgerFee) throw Error("Governance has not independently established unlock and the current fee.");
     const amount = target.cached_neuron_stake_e8s-target.neuron_fees_e8s-ledgerFee;
     if (amount <= 0n) throw Error("Stake does not cover the exact fee.");
@@ -263,10 +265,24 @@ export async function bootstrapLifecycle(ctx) {
         throw Error("Original stake disbursement is unresolved. Preserve the original intent and reconcile the Ledger block.");
       }
       await verifyBlock(index,entry.review);
-      const [stakeAfter,destinationAfter] = await Promise.all([
+      const id = BigInt(neuron);
+      const [stakeAfter,destinationAfter,neuronInfo] = await Promise.all([
         ledger.icrc1_balance_of(stakeAccount(plan,canister)),ledger.icrc1_balance_of(defaultAccount(plan.owner)),
+        nns.get_neuron_info(id),
       ]);
       if (stakeAfter !== 0n) throw Error("Original disbursement block is verified but the staking balance is not zero.");
+      const neuronGone = neuronInfo.Err?.error_type === governanceNotFound;
+      if (!neuronGone) {
+        const {full_neurons: neurons} = await nns.list_neurons({neuron_ids:[id],include_neurons_readable_by_caller:false,
+          include_empty_neurons_readable_by_caller:[true],include_public_neurons_in_full_neurons:[true],
+          page_number:[0n],page_size:[1n],neuron_subaccounts:[]});
+        const [target] = neurons;
+        if (neuronInfo.Ok?.id?.[0]?.id !== id || neurons.length !== 1 || target.id?.[0]?.id !== id ||
+            target.controller[0]?.toText() !== canister || !same(target.account,stakeAccount(plan,canister).subaccount[0]) ||
+            target.cached_neuron_stake_e8s !== 0n) {
+          throw Error("Original disbursement block is verified but Governance has not confirmed the final stake.");
+        }
+      }
       return {block:String(index),amount:entry.review.amount,fee:entry.review.fee,stakeAfter:String(stakeAfter),
         destinationAfter:String(destinationAfter),governanceStake:neuronGone ? "neuron absent" : "0",
         requestId:entry.binding.request_id,witness:proof?.witness ?? entry.witness};

@@ -26,10 +26,16 @@ const rateType = IDL.Record({timestamp_seconds:IDL.Nat64,xdr_permyriad_per_icp:I
 const economy = "get_network_economics_parameters";
 const methods = ["get_neuron_info", "list_neurons", economy];
 const allGovernanceMethods = new Map(governanceIdl({IDL})._fields);
+const {Ok: publicNeuronInfo,Err: governanceError} =
+  Object.fromEntries(allGovernanceMethods.get("get_neuron_info").retTypes[0]._fields);
+const recoveryNeuronInfo = IDL.Variant({
+  Ok:IDL.Record({...Object.fromEntries(publicNeuronInfo._fields),state:IDL.Int32}),
+  Err:governanceError,
+});
 export function governanceReader(agent) {
   return actor(agent,NNS_GOVERNANCE_CANISTER_ID,Object.fromEntries(methods.map(name => {
     const {argTypes,retTypes} = allGovernanceMethods.get(name);
-    return [name,query(argTypes,retTypes)];
+    return [name,query(argTypes,name === "get_neuron_info" ? [recoveryNeuronInfo] : retTypes)];
   })));
 }
 function actor(agent,canisterId,methods) {
