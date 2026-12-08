@@ -10,3 +10,7 @@ protocol authorization assertion about dissolution, splitting or maturity.
 The creation tranche corrects that misleading explanatory text in both copies and
 their parity fixtures. No compliance predicate, status, rule ID, lock constant,
 source revision, selection policy or reward arithmetic is changed.
+
+The lifecycle tranche updates the manifest’s test-only serde_json pin in both
+workspace copies to 1.0.157. The evaluator sources and parity fixtures retain
+their prior bytes.
