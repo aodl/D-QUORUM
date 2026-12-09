@@ -430,7 +430,7 @@ fn signed_lifecycle(lose_reply: bool) {
     assert_eq!(unlocked.state, 3);
     assert!(unlocked.retrieved_at_timestamp_seconds >= unlock);
     let fee: Nat = query_empty(&pic, LEDGER, "icrc1_fee");
-    let fee: u64 = fee.to_string().parse().unwrap();
+    let fee = u64::try_from(fee.0).unwrap();
     let expected = full.cached_neuron_stake_e8s - full.neuron_fees_e8s - fee;
     let journal = || serde_json::from_slice::<Value>(&fs::read(&journal_path).unwrap()).unwrap();
 
@@ -482,7 +482,10 @@ fn signed_lifecycle(lose_reply: bool) {
     assert_eq!(balance(&return_account), destination_after);
     assert_eq!(balance(&ledger_account), Nat::from(0u64));
     assert_eq!(disbursed["stakeAfter"], "0");
-    assert_eq!(disbursed["destinationAfter"], destination_after.to_string());
+    assert_eq!(
+        disbursed["destinationAfter"],
+        destination_after.0.to_string()
+    );
     match governance() {
         Ok(info) => {
             assert_eq!(info.id.unwrap().id, neuron_id);
