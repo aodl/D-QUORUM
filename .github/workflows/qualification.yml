@@ -241,7 +241,7 @@ jobs:
           cargo fmt --manifest-path dendrite/Cargo.toml --all -- --check
           cargo clippy --locked --manifest-path dendrite/Cargo.toml -p dendrite-bootstrap --all-targets -- -D warnings
       - if: matrix.suite == 'creation_pure'
-        run: node --test dendrite/tools/headless/*.test.mjs
+        run: node --test dendrite/tools/headless/lifecycle.test.mjs dendrite/tools/headless/setup.test.mjs
       - if: matrix.suite == 'creation_protocol'
         run: |
           umask 077
