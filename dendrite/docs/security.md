@@ -118,17 +118,115 @@ results and replicated controller history. Uninstall precedes empty controllers,
 with fresh checks at both steps and an unavoidable non-atomic gap. See
 [creation and recovery](operations/creation.md) for the financial and restart limits.
 
-| Package/version | Reachability | Exception and removal condition |
-| --- | --- | --- |
-| `paste 1.0.15` | Transitive Candid compile-time macro | RUSTSEC-2024-0436 abandonment; review on Candid update or 2026-12-04 |
-| `pocket-ic 15.0.0` | Workspace development only | Required local consensus scenarios; remove on compatible replacement |
-| `backoff 0.4.0` | PocketIC development tree only | Remove when PocketIC removes it or if production reachability changes |
-| `instant 0.1.13` | PocketIC development tree only | Remove when PocketIC removes it or if production reachability changes |
-| `serde_cbor 0.11.2` | Official certification libraries, PocketIC, and direct bootstrap refusal-certificate decoding | RUSTSEC-2021-0127 unmaintained dependency; the bootstrap accepts only owner-authenticated proofs bounded to 8 KiB and verifies the root signature, pinned Governance module and original ingress. Dendrite maintainers must review on codec/certification replacement or by 2026-12-04. |
+The Dendrite maintainers reviewed both locked workspaces on 2026-12-09. The
+exact-version OSV queries and RustSec snapshot
+`35cac1c5054654c38bccc4e77818412dd03f1f3d` report four applicable
+unmaintained notices for these packages. The older serde_cbor stack-exhaustion
+advisory RUSTSEC-2019-0025 was fixed in 0.10.2. Unmaintained status carries
+ongoing maintenance risk. The four exceptions expire on **2027-03-08**, or
+require earlier review if a resolved version or exposure changes. Cargo Audit
+still reports the notices, and the OSV configuration records their individual
+IDs, versions, reasons and expiry. [RustSec advisory database](https://github.com/rustsec/advisory-db/tree/35cac1c5054654c38bccc4e77818412dd03f1f3d)
 
-Automated dependency reachability fails if `pocket-ic`, `backoff`, or `instant` enters
-the production Wasm normal/build tree. Lockfiles, advisory scans, reproducible
-comparison, and SBOMs are compensating controls. The existing Apache-2.0 LLVM
+| Locked package | Applicable advisory | Activation and exposure | Renewal and removal condition |
+| --- | --- | --- | --- |
+| `backoff 0.4.0` | RUSTSEC-2025-0012 | Native PocketIC client retry policy. Local fixture HTTP progress and results can drive whether retrying continues. The package computes delays and parses no protocol payload or certificate. | PocketIC 16.1 uses `backon` 1.6. A coordinated client/server advance also raises the Candid floor and requires rerunning the pinned replica, root-key, gateway and fixed-protocol qualification. Retire this exception with that migration. |
+| `instant 0.1.13` | RUSTSEC-2024-0384 | Only through `backoff`. Native retry elapsed time comes from the host clock. No network payload input. Its browser clock features are unnecessary for these native tests. | `web-time` is the supported browser-Wasm time alternative. Editing a transitive dependency to substitute it would retain the old retry library. The upstream `backon` migration removes this path. |
+| `paste 1.0.15` | RUSTSEC-2024-0436 | Candid token concatenation executes on the build host for host tests and Wasm builds. It consumes Rust source tokens. Candid performs runtime network decoding. The macro has no deployed Wasm runtime. | Candid 0.10.38 still depends on `paste`. `pastey` provides a maintained source-level substitute, and `with_builtin_macros` offers related primitives with different syntax. Adopt a supported Candid release that removes or replaces `paste`, then verify generated Candid, symbols and wire compatibility. |
+| `serde_cbor 0.11.2` | RUSTSEC-2021-0127 | Native PocketIC, deployed Dendrite HTTP certification encoding and deployed bootstrap refusal-proof decoding. | Retain pending a supported migration and protocol parity across the boundaries below. |
+
+[PocketIC 16.1 dependencies](https://docs.rs/crate/pocket-ic/16.1.0) · [Backon](https://docs.rs/crate/backon/1.6.0) · [Web-time](https://docs.rs/crate/web-time/1.1.0) · [Candid 0.10.38 dependencies](https://docs.rs/crate/candid/0.10.38) · [Paste alternatives](https://rustsec.org/advisories/RUSTSEC-2024-0436.html)
+
+The locked reverse graphs below use consumer-to-dependency order. Multiple
+consumers listed on one line share the same outgoing edge. Cargo's native and
+`wasm32-unknown-unknown` normal, build and dev views agree on the relevant
+paths. The standalone PocketIC crate has a normal edge in the root test
+package and a dev edge in nested Dendrite. Registry crates' own dev dependencies
+are outside our resolved workspace graphs.
+
+- Root `quorum-pocketic → pocket-ic 15.0.0 → backoff → instant`. Nested
+  `dendrite [dev] → pocket-ic` has the same descendants. Both PocketIC
+  instances also depend on `serde_cbor` directly and via
+  `ic-transport-types 0.45.0`. Those native CBOR paths encode fixture ingress
+  envelopes and read-state requests and decode fixture certificates and subnet
+  metrics. They interact with the owned test replica. Production isolation
+  checks exclude PocketIC and its retry and clock dependencies from Wasm.
+- All `paste` paths end with `candid 0.10.24 → paste`. Root direct
+  consumers of Candid are `quorum-pocketic`, `d-quorum`, `dendrite-types`,
+  `quorum-ic-clients`, `quorum-accounting`, `ic-cdk 0.20.2` and its
+  host macro crate. The in-repo edges into those consumers are
+  `quorum-pocketic → d-quorum, dendrite-types, quorum-ic-clients,
+  quorum-accounting, quorum-policy, quorum-mocks`,
+  `d-quorum → dendrite-types, quorum-ic-clients, quorum-accounting,
+  quorum-policy, ic-cdk`, `quorum-policy → dendrite-types`,
+  `quorum-mocks → quorum-ic-clients` and
+  `quorum-ic-clients → dendrite-types`. Both workspaces also reach Candid
+  through PocketIC directly, `ic-management-canister-types 0.5.0` and
+  `ic-transport-types 0.45.0`.
+- In the nested workspace, `dendrite`, `dendrite-bootstrap` and
+  `dendrite-test-governance` each reach Candid directly and through
+  `dendrite-types` and `ic-cdk`. `dendrite` and `dendrite-bootstrap`
+  reach `ic-cdk` through `ic-clients` as well. Both direct and
+  `ic-asset-certification → ic-http-certification` paths from Dendrite
+  reach Candid and serde_cbor. The bootstrap also depends directly on
+  serde_cbor. These normal dependencies are present in native builds and in
+  the relevant deployed Wasm graphs. The root `d-quorum` deployed Wasm
+  graph reaches the host macro without including serde_cbor.
+
+#### Certification and bootstrap CBOR review
+
+The service calls `AssetRouter::serve_asset` from the public `http_request`
+query. A remote URL and headers select a route and response variant in the
+embedded asset table, with the configured fallback for unknown paths.
+`ic-http-certification 3.2.0` serializes the generated hash-tree witness and
+certification expression path with the self-described CBOR tag 55799.
+The replica data certificate is Base64-encoded as received. This path has no
+serde_cbor decode of HTTP request data or the replica certificate. The gateway
+verifies the resulting certificate, hash tree, expression path and asset
+response. The embedded routes, finite certification tree and gateway
+verification bound the work and preserve integrity.
+
+The deployed bootstrap decodes externally supplied bytes in
+`advance(ResolveProposalRefusal)`, after owner and revision authorization and
+binding to an existing dispatched proposal reservation that has no proposal ID.
+The certificate and raw request argument are each capped at 8 KiB and the
+nonce is capped at 64 bytes. The parser has a 128-level recursion guard and
+`from_slice` rejects trailing data. Parsing precedes authentication of the
+certificate, so malformed inputs from the authorized caller remain a parser
+and instruction-budget concern. A successful decode still requires a BLS
+root-subnet signature with the pinned root, no delegation, a reviewed
+Governance module hash, an original-request time window and the exact stored
+ingress request ID. The certified reply must decode as the reviewed typed
+Governance refusal and carry an error code known to precede proposal creation.
+Stable records use bounded Candid state. The refusal audit retains the
+certificate and reply digests. Receipts can contain the original certified
+evidence bytes, which the browser and headless client verify through the JS
+agent. Ordinary claim, refresh, dissolution and stake disbursement do not call
+the Rust refusal-certificate decoder.
+
+`ciborium` provides a Serde decoder with an explicit recursion-limit API.
+`minicbor` offers a low-level decoder and explicit input positioning.
+Either migration must prove full input consumption and equivalent handling of
+tags, CBOR byte strings, hash-tree tuples, malformed and excessive nesting,
+unknown and duplicate fields, and signed historical certificate and request
+fixtures. HTTP coverage must verify that the current gateway accepts emitted
+certificate headers and witnesses with unchanged semantics. A direct
+bootstrap substitution would still leave serde_cbor in native tests and the
+certification libraries. PocketIC 16.1 and HTTP certification 4.0.1 still
+declare serde_cbor. DFINITY's open IC migration to `serde_cbor_2` gives a
+specific upstream change to track. Its eventual release and historical fixture
+parity remain prerequisites for using it here. Changing a live proof codec
+before those checks risks invalidating retained evidence or accepting new
+malformed representations. The existing parser, authorization, size and
+signature checks justify retaining the exact version temporarily.
+[Ciborium decoder](https://github.com/enarx/ciborium/blob/main/ciborium/src/de/mod.rs) ·
+[Minicbor](https://docs.rs/crate/minicbor/2.3.1) ·
+[HTTP certification dependency manifest](https://docs.rs/crate/ic-http-certification/4.0.1/source/Cargo.toml.orig) ·
+[DFINITY CBOR migration](https://github.com/dfinity/ic/pull/12386)
+
+Pinned build inputs, production dependency isolation, RustSec and OSV checks,
+reproducible artifact comparison, certified browser and protocol regressions,
+and SBOMs are the compensating controls. The existing Apache-2.0 LLVM
 toolchain expression remains the narrow license-policy exception.
 
 ## Scoped browser credentials and reviewed tooling findings

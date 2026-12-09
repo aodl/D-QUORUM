@@ -1,19 +1,19 @@
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0436"
-ignoreUntil = 2026-12-04
-reason = "Unmaintained compile-time-only paste macro is transitive through pinned Candid; see docs/security.md."
+ignoreUntil = 2027-03-08
+reason = "paste 1.0.15, host proc macro through Candid 0.10.24. Renewed 2026-12-09. Retire when supported Candid no longer requires paste; see docs/security.md."
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2025-0012"
-ignoreUntil = 2026-12-04
-reason = "Unmaintained backoff is reachable only through dev/test PocketIC and excluded from the production tree; see docs/security.md."
+ignoreUntil = 2027-03-08
+reason = "backoff 0.4.0, PocketIC 15.0.0 retry timing in native protocol tests. Renewed 2026-12-09. Retire with matched PocketIC client/server migration to backon; see docs/security.md."
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0384"
-ignoreUntil = 2026-12-04
-reason = "Unmaintained instant is reachable only through dev/test PocketIC and excluded from the production tree; see docs/security.md."
+ignoreUntil = 2027-03-08
+reason = "instant 0.1.13, native PocketIC test retry clock through backoff 0.4.0. Renewed 2026-12-09. Retire with removal of backoff; see docs/security.md."
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2021-0127"
-ignoreUntil = 2026-12-04
-reason = "serde_cbor is transitive through official HTTP certification libraries and dev/test PocketIC; see docs/security.md."
+ignoreUntil = 2027-03-08
+reason = "serde_cbor 0.11.2, HTTP certification encoding, owner-authenticated 8 KiB bootstrap proof decoding, and native PocketIC. Renewed 2026-12-09. Retire after upstream codec migration and historical wire-proof parity; see docs/security.md."
