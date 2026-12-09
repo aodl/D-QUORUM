@@ -177,6 +177,12 @@ def creation_mainnet_protocol():
         for case in ['real_cmc_conversion_and_cycles_ledger_creation_deduplicate','real_creation_dispatch_reservation_compare_and_set','real_bootstrap_claim_configuration_upgrade_manager_rehearsal_and_short_lock_return','real_production_creation_registration_rehearsal_teardown_and_post_final_management']:
             run(['cargo','test','--locked','-p','quorum-pocketic','--test','creation_protocol','--','--ignored','--exact',case,'--nocapture','--test-threads=1'],kind='behaviour',name='reviewed mainnet executable in PocketIC:'+case)
         run(['cargo','test','--locked','-p','quorum-pocketic','--test','browser_system','--','--ignored','--exact','browser_creation::real_creation_proposal_fee_refusal_contract','--nocapture'],kind='behaviour',name='reviewed mainnet Governance fee-refusal semantics in PocketIC')
+        with tempfile.TemporaryDirectory(prefix='headless-lifecycle-',dir=ROOT/'.cache/tmp') as state:
+            os.environ['DENDRITE_HEADLESS_TEST_STATE_PARENT']=state
+            try:
+                run(['cargo','test','--locked','-p','quorum-pocketic','--test','headless_creation','--','--ignored','--nocapture','--test-threads=1'],kind='behaviour',name='signed headless lifecycle with the first installed bootstrap and reviewed mainnet protocol in PocketIC')
+            finally:
+                os.environ.pop('DENDRITE_HEADLESS_TEST_STATE_PARENT',None)
     finally:
         if previous is None:os.environ.pop('DENDRITE_PROTOCOL_PROFILE',None)
         else:os.environ['DENDRITE_PROTOCOL_PROFILE']=previous

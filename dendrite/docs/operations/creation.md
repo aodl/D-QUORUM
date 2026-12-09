@@ -118,6 +118,25 @@ the exact bootstrap request and records Governance's actual unlock timestamp.
 agreement. If the original disbursement response is lost, rerun the same command
 or supply its Ledger block with `--block` to reconcile through the bootstrap.
 The same commands ending in `-local` support the loopback protocol fixtures.
+The integrated signed headless lane uses the historical bootstrap from the
+first controller, built at `7367146c2e63277f545212560b1a2d12d640f021` and
+qualified in [hosted run 47156038594](https://github.com/aodl/D-QUORUM/actions/runs/47156038594).
+It verifies the checked-in test fixture against SHA-256
+`1c549d159f28a9bc124d09aa7191c4150ceb221cc3e47c98e17f24f0488f9afa`.
+The hosted fixture recreates a disposable signing identity and uses only its
+own PocketIC world. It advances both the test replica and client clocks, then
+checks the exact disbursement and its restart after loss of the replica reply.
+The replica clocks used for mainnet operations always follow real network time.
+
+For recovery from loss of the operator host, retain a checksum-verified copy of
+the operational archive in access-controlled encrypted storage on a separate
+host or offline medium. Retain the existing dfx credential through the
+operator's credential-backup process, using an approved encrypted backup of the
+dfx keystore or encrypted system backup with separately controlled recovery
+material. Keep the credential backup separate from the operational archive.
+Test restoration on a trusted isolated machine by checking the recovered
+principal against P before using it. An archive on the same host only supports
+local restoration.
 
 ## Profiles and a reviewed plan
 

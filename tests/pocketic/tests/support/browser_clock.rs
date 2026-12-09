@@ -31,13 +31,9 @@ impl ClockServer {
         command
             .args(["--ttl", "7200", "--port-file"])
             .arg(&port_file)
-            .env("LD_PRELOAD", &library)
-            .env(
-                "DENDRITE_TEST_CLOCK_FILE",
-                directory.join("clock-offset-ns"),
-            )
             .stdout(log.try_clone().unwrap())
             .stderr(log);
+        align_command(&mut command, directory);
         // Match the pinned PocketIC client and isolate replica process-group
         // signals from the test runner, whose exit status gates qualification.
         #[cfg(unix)]
@@ -78,6 +74,14 @@ impl ClockServer {
         })).unwrap()).unwrap();
         server
     }
+}
+pub fn align_command(command: &mut Command, directory: &Path) {
+    command
+        .env("LD_PRELOAD", directory.join("pocketic-wall-clock.so"))
+        .env(
+            "DENDRITE_TEST_CLOCK_FILE",
+            directory.join("clock-offset-ns"),
+        );
 }
 impl Drop for ClockServer {
     fn drop(&mut self) {

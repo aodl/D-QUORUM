@@ -241,7 +241,20 @@ jobs:
           cargo fmt --manifest-path dendrite/Cargo.toml --all -- --check
           cargo clippy --locked --manifest-path dendrite/Cargo.toml -p dendrite-bootstrap --all-targets -- -D warnings
       - if: matrix.suite == 'creation_pure'
-        run: node --test dendrite/tools/headless/lifecycle.test.mjs dendrite/tools/headless/setup.test.mjs
+        run: node --test dendrite/tools/headless/*.test.mjs
+      - if: matrix.suite == 'creation_protocol'
+        run: |
+          umask 077
+          mkdir -p .cache/tools
+          archive=.cache/tools/dfx-0.31.0.tar.gz
+          curl --fail --location --silent --show-error https://github.com/dfinity/sdk/releases/download/0.31.0/dfx-0.31.0-x86_64-linux.tar.gz --output "$archive"
+          printf '%s  %s\n' c8c89e1a7c5f42926a2c9b8a05db84037caecdb6267e19f566f2f9753d65e13b "$archive" | sha256sum -c -
+          tar -xzf "$archive" -C .cache/tools dfx
+          export DFX_CONFIG_ROOT="$RUNNER_TEMP/dendrite-headless-dfx"
+          mkdir -m 0700 "$DFX_CONFIG_ROOT"
+          env -u DFX_IDENTITY .cache/tools/dfx identity new --storage-mode plaintext codex_local >/dev/null 2>&1
+          printf '%s\n' "$PWD/.cache/tools" >> "$GITHUB_PATH"
+          printf 'DFX_CONFIG_ROOT=%s\n' "$DFX_CONFIG_ROOT" >> "$GITHUB_ENV"
       - run: cargo run --locked -p xtask -- ${{ matrix.suite }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
