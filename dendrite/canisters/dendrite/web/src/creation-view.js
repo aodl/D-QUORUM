@@ -446,6 +446,15 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
   function exactRequest({guided=false}={}){const pending=c.prepared,box=section("Review the exact next request");box.className="creation-review";
     const requestDetails=element("div");
     requestDetails.append(element("p",pending.details),element("p",`Destination: ${pending.intent.destination}. Argument SHA-256: ${pending.intent.argument_digest}. Recovery intent: ${pending.intent.id}.`),details("Exact typed request",element("pre",exactValue(pending.args))));
+    if(guided&&!pending.nnsReview){
+      const r=c.receipt;
+      const effect={
+        Uninstall:`Delete the code and creation state of controller ${r.canister_id} for neuron ${r.neuron_id}. You retain controller authority.`,
+        ClearControllers:`Permanently remove all controller authority over ${r.canister_id}. The neuron ${r.neuron_id} remains bound to that canister. There is no routine rollback.`,
+      }[pending.intent.kind];
+      if(effect)box.append(element("p",effect));
+      if(pending.intent.kind==="ReturnIcp")box.append(element("p",`Return ${formatE8s(pending.args.amount.e8s)} ICP to ${r.plan.return_account}. Transfer fee ${formatE8s(pending.args.fee.e8s)} ICP.`));
+    }
     box.append(guided?details("Request details",requestDetails):requestDetails,checkpoint());
     if(pending.reservationArgs)box.append(element("p","Before this financial call, a bounded ICRC-2 compare-and-set reservation pays the separately reviewed Ledger fee. The exact fixed marker owner, subaccount and below-fee allowance are shown below; this grants no usable spending credential. Only a newly successful reservation permits this browser to dispatch the exact payment; duplicate/lost replies require reconciliation."),details("Exact atomic dispatch reservation",element("pre",exactValue(pending.reservationArgs))));
     const savedCheck=field(" I saved this exact recovery intent before dispatch","creation-intent-saved",false,"checkbox");box.append(savedCheck.wrap);
