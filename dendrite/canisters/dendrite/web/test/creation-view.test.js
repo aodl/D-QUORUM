@@ -332,3 +332,77 @@ test("normal v3 production resumes the original proposal and verifies finished r
     assert.ok(button(f.root,"Check Standard verification"));
   } finally { f.close(); }
 });
+
+test("guided production separates setup costs from the proposer’s Governance exposure", () => {
+  const f=mount({production:true});
+  try {
+    f.c.receipt.version=3;
+    f.c.receipt.canister_id=null;
+    f.c.receipt.neuron_id=null;
+    f.c.observed={
+      quote:{fee:10000n,cyclesFee:100000000n,rate:{xdr_permyriad_per_icp:50000n}},
+      governanceCosts:{reject_cost_e8s:5000000000n,neuron_management_fee_per_proposal_e8s:1000000n},
+      managerNames:["First","Second","Third","Fourth","Fifth"],
+    };
+    f.view.render(f.root);
+    assert.match(f.root.textContent,/2\.40046 ICP estimated total/);
+    assert.match(f.root.textContent,/2 ICP becomes neuron stake/);
+    assert.match(f.root.textContent,/50 ICP for rejected registration and 0\.01 ICP for rehearsal/);
+    assert.match(f.root.textContent,/Governance \(First, Second, Third\)/);
+    assert.ok(button(f.root,"Save creation receipt"));
+    assert.equal(f.calls.length,0);
+  } finally { f.close(); }
+});
+
+test("guided v3 finalisation prompts for fresh authority and keeps both irreversible actions distinct", async () => {
+  const f=mount({production:true,phase:"Sealed"});
+  try {
+    f.c.receipt.version=3;
+    f.c.receipt.sealed_witness={};
+    f.view.render(f.root);
+    await button(f.root,"Continue with Internet Identity to verify your controller").click();
+    assert.deepEqual(f.calls[0],{name:"connect",args:["ManageBootstrap"]});
+    f.c.hasCapability=kind=>kind==="ManageBootstrap";
+    f.view.render(f.root);
+    await button(f.root,"Continue with Internet Identity to verify creation progress").click();
+    assert.deepEqual(f.calls.at(-2),{name:"connect",args:["CallBootstrap"]});
+    f.c.hasCapability=()=>true;
+    f.view.render(f.root);
+    assert.ok(!button(f.root,"Review removal of every controller"));
+    await button(f.root,"Stop controller for final review").click();
+    assert.equal(f.calls.at(-1).name,"stop");
+    f.c.observed.stopped=true;
+    f.view.render(f.root);
+    assert.ok(button(f.root,"Review removal of bootstrap code"));
+    assert.ok(!button(f.root,"Review removal of every controller"));
+    f.c.observed.system.moduleHash=null;
+    f.view.render(f.root);
+    assert.ok(button(f.root,"Review removal of every controller"));
+    assert.ok(!button(f.root,"Review removal of bootstrap code"));
+    f.c.receipt.intents=[{kind:"ClearControllers",state:"Unknown"}];
+    f.view.render(f.root);
+    await button(f.root,"Check original finalisation action").click();
+    assert.equal(f.calls.at(-2).name,"reconcileTeardown");
+  } finally { f.close(); }
+});
+
+test("guided v3 rehearsal uses the bound proposal, checks its result, and acknowledges the controller balance separately", async () => {
+  const f=mount({production:true,phase:"Rehearsing",hasCapability:()=>true});
+  try {
+    f.c.reviewDefaultIcp=async()=>{f.c.observed.controllerIcpBalance=200n;};
+    f.c.acknowledgeDefaultIcp=async options=>f.calls.push({name:"acknowledgeDefaultIcp",args:[options]});
+    f.c.receipt.version=3;
+    f.c.receipt.intents=[{kind:"Rehearsal",state:"Confirmed",references:{proposal_id:"23"}}];
+    f.c.observed.proposal={id:[{id:23n}],status:4};
+    f.view.render(f.root);
+    assert.match(f.root.textContent,/The proposal executed/);
+    assert.ok(!button(f.root,"Verify manager approval and final readiness"));
+    await button(f.root,"Review controller balance before finalising").click();
+    assert.match(f.root.textContent,/0\.000002 ICP/);
+    await button(f.root,"Acknowledge controller balance").click();
+    assert.deepEqual(f.calls.at(-1).args,[{confirmed:false}]);
+    find(f.root,"creation-default-icp-consent").checked=true;
+    await button(f.root,"Acknowledge controller balance").click();
+    assert.deepEqual(f.calls.at(-1).args,[{confirmed:true}]);
+  } finally { f.close(); }
+});
