@@ -149,7 +149,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
   function setupCosts(){
     const q=c.observed.quote,p=c.plan;
     if(!q||q.cyclesOnly)return undefined;
-    const cost=conversionCost(p.provision_cycles,q);
+    const cost=conversionCost(p.provision_cycles,q,c.observed.conversionFeesSpent??0n);
     return {...cost,fee:q.fee,total:p.stake_e8s+cost.current+2n*q.fee,maximum:p.stake_e8s+p.funding_budget_e8s+2n*q.fee};
   }
   function nextSetup(){
@@ -341,6 +341,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     const reauthenticate=(label,profile)=>primary(label,async()=>{await c.connect(profile);await refresh();});
 
     box.append(element("h2",completed?"Your Dendrite is ready":finalised?"Controller removed":pending&&!c.prepared?"Check an interrupted creation":
+      phase==="Recovering"?"Stake withdrawal":phase==="Recovered"?"Stake returned":
       phase==="AwaitingLock"?"Commit the two-year lock":r.sealed_witness?"Finalise your Dendrite":
       phase==="Rehearsing"||latest("Rehearsal")?"Verify manager approval":"Register your Dendrite"),
     element("p",`${p.metadata[0]?.name??"Dendrite"} · Neuron ${r.neuron_id}`));
@@ -377,6 +378,14 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
         checkpointVisible=true;
         box.append(element("p","Readiness was verified. Save the recovery receipt, then stop the controller before reviewing permanent removal of its code."),checkpoint(),primary("Stop controller for final review",()=>c.stop()));
       }
+    }else if(phase==="Recovering"||phase==="Recovered"){
+      const unlock=o.target?.dissolve_state?.[0]?.WhenDissolvedTimestampSeconds;
+      if(phase==="Recovered")box.append(element("p","The original stake return is confirmed. The controller remains under your authority."));
+      else if(unlock!==undefined){
+        box.append(element("p",`Governance records the end of dissolution as ${new Date(Number(unlock)*1000).toLocaleString()}.`));
+        if(unlock<=BigInt(Math.floor(Date.now()/1000)))box.append(primary("Review stake return",()=>c.prepareStakeDisbursement()));
+        else box.append(button("Check withdrawal status",refresh));
+      }else box.append(button("Check withdrawal status",refresh));
     }else if(phase==="AwaitingLock"){
       box.append(element("p",`This commits ${formatE8s(p.stake_e8s)} ICP to a non-dissolving two-year delay. The delay cannot be shortened. Any later withdrawal requires starting dissolution and waiting the full delay.`));
       confirm("I approve committing the two-year lock","creation-lock-confirmed",{label:"Commit the two-year lock",run:async confirmed=>{await c.advance({CommitLock:null},{confirmed});await refresh();}});

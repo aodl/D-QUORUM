@@ -360,7 +360,7 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
         if(recoverableHeadless(plan)&&(q.fee!==plan.icp_fee_e8s||q.fee!==currentPreflight.economics.transaction_fee_e8s)){
           throw Error("Ledger or Governance fee changed from the reviewed funding terms; no new conversion payment is authorised.");
         }
-        const {generation,spentFees}=await financialGeneration("PayConversion",a.ledger);const cost=conversionCost(plan.provision_cycles,q,spentFees),capped=receipt.version===3,amount=capped?cost.amount:plan.funding_budget_e8s-spentFees-2n*q.fee;
+        const {generation,spentFees}=await financialGeneration("PayConversion",a.ledger);observed.conversionFeesSpent=spentFees;const cost=conversionCost(plan.provision_cycles,q,spentFees),capped=receipt.version===3,amount=capped?cost.amount:plan.funding_budget_e8s-spentFees-2n*q.fee;
         if(cost.cumulative>plan.funding_budget_e8s)throw Error("The current quote exceeds your approved provisioning ceiling.");
         const balance=await a.ledger.icrc1_balance_of(account());
         if(balance<amount+2n*q.fee+(capped?plan.stake_e8s+2n*q.fee:0n))throw Error("Waiting for the full setup deposit at the current quote.");check();
