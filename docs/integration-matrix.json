@@ -200,7 +200,8 @@
       "mandatory": true,
       "tests": [
         "real_ii_recoverable_creation_and_ledger_recovery",
-        "real_ii_production_creation_finalisation_and_subsequent_management"
+        "real_ii_production_creation_finalisation_and_subsequent_management",
+        "real_ii_normal_v3_production_creation_and_management"
       ],
       "validators": []
     },
@@ -210,7 +211,8 @@
       "status": "implemented",
       "mandatory": true,
       "tests": [
-        "real_ii_production_creation_finalisation_and_subsequent_management"
+        "real_ii_production_creation_finalisation_and_subsequent_management",
+        "real_ii_normal_v3_production_creation_and_management"
       ],
       "validators": [
         "canonical bootstrap exact production exports",

@@ -500,6 +500,12 @@ fn real_ii_production_creation_finalisation_and_subsequent_management() {
     browser_world("creation-production");
 }
 #[test]
+#[ignore = "normal v3 production creation using separate signed Internet Identity participants"]
+fn real_ii_normal_v3_production_creation_and_management() {
+    browser_world("creation-production-v3");
+}
+
+#[test]
 #[ignore = "xtask system_browser uses the real SDK channel-establishment timeout"]
 fn real_ii_closed_popup_does_not_publish_session() {
     browser_world("cancellation");
@@ -1784,6 +1790,15 @@ fn browser_world(scenario: &str) {
             let path = directory.join(variant).join(filename);
             if path.exists() {
                 fs::copy(path, evidence.join(format!("{prefix}-{filename}"))).unwrap();
+            }
+        }
+    }
+    if scenario == "creation-production-v3" {
+        for item in fs::read_dir(&directory).unwrap() {
+            let item = item.unwrap();
+            let name = item.file_name();
+            if name.to_string_lossy().starts_with("production-v3-") {
+                fs::copy(item.path(), evidence.join(name)).unwrap();
             }
         }
     }

@@ -13,14 +13,14 @@ const launchOptions={executablePath:'/home/pptruser/.cache/puppeteer/chrome/linu
 const browser=await puppeteer.launch(launchOptions);
 // Harness wall budget only: five separate people reauthenticate at each virtual
 // time checkpoint. SDK channel, certificate and delegation limits stay intact.
-const wallBudget=process.env.SYSTEM_BROWSER_SCENARIO==='creation-production'?2400000:1200000;
+const wallBudget=process.env.SYSTEM_BROWSER_SCENARIO.startsWith('creation-production')?2400000:1200000;
 const deadline=setTimeout(()=>{console.error(`signed browser test exceeded ${wallBudget/60000} minutes`);process.exit(1);},wallBudget);
 const denied=[];const events=[];const applicationPages=[];const authenticationRetries=[];const preflightHolds=new WeakMap();
 const passkeys=new SyntheticPasskeys({providerOrigin:`http://id.ai.localhost:${new URL(origin).port}`,clockOffset:creationClockOffsetMs});
 await containBrowserNetwork(browser,denied,{beforeResume:async(cdp,info)=>{await installCreationClockBeforeResume(cdp,info);await passkeys.beforeResume(cdp,info);}});
 const scenario=process.env.SYSTEM_BROWSER_SCENARIO;
 if(scenario.startsWith('creation-'))await writeEvidence(`${directory}/browser-scheduling-policy.json`,JSON.stringify({classification:'same pinned Chrome scheduling flags as ordinary browser lane; authentication timeouts and expiry unchanged',flags:launchOptions.args}));
-if(!['scoped-signing','team-management','cancellation','wrong-provider','creation-recoverable','creation-production','creation-auth','creation-guided'].includes(scenario))throw Error('explicit local browser scenario required');
+if(!['scoped-signing','team-management','cancellation','wrong-provider','creation-recoverable','creation-production','creation-production-v3','creation-auth','creation-guided'].includes(scenario))throw Error('explicit local browser scenario required');
 const scopeProbeMode=scenario==='scoped-signing';
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function writeEvidence(path,bytes){passkeys.assertEvidence(bytes);await writeFile(path+'.tmp',bytes);await rename(path+'.tmp',path);}

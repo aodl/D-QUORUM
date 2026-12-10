@@ -191,7 +191,7 @@ def creation_mainnet_protocol():
 
 def creation_browser():
     prepare_bootstrap();prepare()
-    for case in ['real_ii_guided_creation_and_resume','real_ii_recoverable_creation_and_ledger_recovery','real_ii_production_creation_finalisation_and_subsequent_management']:
+    for case in ['real_ii_guided_creation_and_resume','real_ii_recoverable_creation_and_ledger_recovery','real_ii_production_creation_finalisation_and_subsequent_management','real_ii_normal_v3_production_creation_and_management']:
         run(['cargo','test','--locked','-p','quorum-pocketic','--test','browser_system','--','--ignored','--exact',case,'--nocapture'],kind='behaviour',name='creation signed browser:'+case)
     completed_suites.add('creation_browser')
 
@@ -215,6 +215,7 @@ def creation_canonical():
         prepare_bootstrap();provision()
         run(['cargo','test','--locked','-p','quorum-pocketic','--test','creation_protocol','--','--ignored','--exact','real_production_creation_registration_rehearsal_teardown_and_post_final_management','--nocapture'],kind='behaviour',name='canonical bootstrap real production creation')
         run(['cargo','test','--locked','-p','quorum-pocketic','--test','browser_system','--','--ignored','--exact','real_ii_production_creation_finalisation_and_subsequent_management','--nocapture'],kind='behaviour',name='canonical bootstrap full signed creation and interrupted finalisation')
+        run(['cargo','test','--locked','-p','quorum-pocketic','--test','browser_system','--','--ignored','--exact','real_ii_normal_v3_production_creation_and_management','--nocapture'],kind='behaviour',name='canonical bootstrap normal signed v3 production creation and management')
     finally:
         for key,value in previous.items():
             if value is None:os.environ.pop(key,None)

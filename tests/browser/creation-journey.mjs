@@ -13,7 +13,7 @@ import {exportCreationReceipt,newCreationReceipt} from '../../dendrite/canisters
 const exactControl=(page,tag,label)=>page.locator(`::-p-xpath(//${tag}[normalize-space(.)=${JSON.stringify(label)}])`).setVisibility('visible');
 
 export async function creationJourney({scenario,browser,authenticate,click,pause,writeEvidence,waitSignal,directory,origin,denied,reauthenticatePage}){
- const production=scenario==='creation-production',guided=scenario==='creation-guided',user=await authenticate(0),participants=[user];
+ const v3=scenario==='creation-production-v3',production=scenario.startsWith('creation-production'),guided=scenario==='creation-guided',user=await authenticate(0),participants=[user];
  if(production)for(let index=1;index<5;index++)participants.push(await authenticate(index));
  let page=user.page;
  page.on('response',response=>{if(response.status()>=400)console.error(JSON.stringify({phase:'creation HTTP failure',url:response.url(),status:response.status()}));});
@@ -57,7 +57,8 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
  async function signPrepared({holdController=false,holdProposal=false,holdRegistration=false,loseProposal=false,losePayment=false}={}){const saved=await save();await page.click('[name=creation-intent-saved]');if(holdController||holdProposal||holdRegistration||loseProposal||losePayment)await page.evaluate(async mode=>{globalThis.fixtureMutationFault=await import('/generated/mutation-fault-probe.js');fixtureMutationFault.arm(mode);},losePayment?'losePayment':holdController?'holdController':loseProposal?'lose':'hold');if(await page.$('[name=creation-request-confirmed]')){await page.click('[name=creation-request-confirmed]');await press('Sign exact creation request');}else{await page.click('[name=confirmation]');await press('Submit exact reviewed request');}if(holdRegistration){await page.waitForFunction(()=>fixtureMutationFault.state().held,{timeout:90000});await writeEvidence(`${directory}/creation-registration-reserved.json`,JSON.stringify({canister:saved.value.canister_id,neuron:saved.value.neuron_id}));await waitSignal('creation-registration-name-conflicted');await page.evaluate(()=>fixtureMutationFault.release());}if(holdProposal){await page.waitForFunction(()=>fixtureMutationFault.state().held,{timeout:90000});await writeEvidence(`${directory}/creation-rehearsal-fee-held.json`,JSON.stringify({canister:saved.value.canister_id,neuron:saved.value.neuron_id}));await waitSignal('creation-rehearsal-fee-raised');await page.evaluate(()=>fixtureMutationFault.release());}if(holdController){await page.waitForFunction(()=>fixtureMutationFault.state().held,{timeout:90000});await writeEvidence(`${directory}/creation-controller-removal-held.json`,JSON.stringify({canister:saved.value.canister_id,neuron:saved.value.neuron_id}));await waitSignal('creation-final-dust-injected');await page.evaluate(()=>fixtureMutationFault.release());}await idle();return saved;}
  async function reauthenticate(label,participant=user){
   const profile={'Consent to funding capability':'FundProvisioning','Consent to controller management capability':'ManageBootstrap','Consent to exact bootstrap capability':'CallBootstrap',
-   'Continue with Internet Identity to fund setup':'FundProvisioning','Continue with Internet Identity to install the controller':'ManageBootstrap','Continue with Internet Identity to configure the neuron':'CallBootstrap'}[label];
+   'Continue with Internet Identity to verify your controller':'ManageBootstrap','Continue with Internet Identity to verify creation progress':'CallBootstrap',
+   'Continue with Internet Identity to fund setup':'FundProvisioning','Sign in to check the original request':'FundProvisioning','Continue with Internet Identity to install the controller':'ManageBootstrap','Continue with Internet Identity to configure the neuron':'CallBootstrap'}[label];
   await reauthenticatePage(page,participant,label,{profile});
  }
  async function renewParticipants(clock,saved,{all=false}={}){
@@ -138,6 +139,152 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   await page.screenshot({path:`${directory}/creation-guided-ready.png`});
   await waitSignal('browser-complete');
   await writeEvidence(`${directory}/creation-guided-summary.json`,JSON.stringify({keyboard:true,resumed:true,actions,authenticationPrompts:prompts,creation:ready.value.plan.creation_id,canister:ready.value.canister_id,neuron:ready.value.neuron_id,deniedOrigins:denied}));
+  return;
+ }
+ if(v3){
+  const visible=label=>exactControl(page,'button',label).click();
+  const screen=async(stage)=>{
+   await page.$$eval('details[open] > summary',summaries=>{
+    summaries.find(s=>s.textContent==='Technical details')?.click();
+   });
+   for(const width of [1280,390]){
+    await page.setViewport({width,height:900});
+    if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1))throw Error(`Production creation overflows at ${stage} (${width}px)`);
+    await page.screenshot({path:`${directory}/production-v3-${stage}-${width}.png`,fullPage:true});
+   }
+   await page.setViewport({width:1280,height:900});
+  };
+  const heading=label=>page.waitForFunction(label=>[...document.querySelectorAll('.creation-card h2')].some(h=>h.textContent===label),{timeout:90000},label);
+  const current=(name)=>page.waitForSelector(`[name="${name}"]`,{visible:true});
+  const owner=async()=>{
+   for(const label of ['Continue with Internet Identity to verify your controller','Continue with Internet Identity to verify creation progress']){
+    if(await page.$$eval('button',(nodes,label)=>nodes.some(b=>b.textContent===label&&b.getClientRects().length),label))await reauthenticate(label);
+   }
+  };
+  const reopen=async(saved)=>{
+   await page.reload({waitUntil:'domcontentloaded'});await reauthenticate('Sign in with Internet Identity');
+   await resume(saved);await owner();
+  };
+  const managerVote=async(manager,receipt)=>{
+   const original=page,participant=participants[fixture.managers.indexOf(manager)];page=participant.page;
+   try{
+    await page.bringToFront();await page.evaluate(()=>location.hash='#/resume');
+    await openDisclosure('Vote as an independent manager');
+    await (await current('creation-team-receipt')).uploadFile(receipt.file);
+    await idle();await fill('creation-team-manager',String(manager));
+    await visible('Review exact creation Yes vote');await idle();
+    if(manager===fixture.managers[1])await screen('independent-vote');
+    await page.click('[name=creation-team-consent]');await visible('Sign exact manager creation vote');await idle();
+    await page.waitForFunction(()=>document.body.innerText.includes('was accepted by Governance'));
+   }finally{page=original;await page.bringToFront();}
+  };
+  await page.bringToFront();
+  await page.waitForSelector('a[href="#/create"]',{visible:true});
+  await page.click('a[href="#/create"]');
+  await (await current('creation-profile')).select('ProductionCandidate');
+  for(const manager of fixture.managers){
+   await page.waitForFunction(id=>Array.from(document.querySelector('[name=production-manager]')?.options??[]).some(o=>o.value===id),{},String(manager));
+   await (await current('production-manager')).select(String(manager));
+  }
+  await (await current('add-topic')).select('4');
+  for(const manager of fixture.managers.slice(0,3))await (await current(`delegate-4-${manager}`)).click();
+  await (await current('defaultNeuronId')).select('18422777432977120264');
+  await fill('name','Local creation candidate');
+  await fill('description','An independently managed Dendrite created through the ordinary production journey.');
+  await screen('setup');
+  await visible('Continue to cost review');await heading('Review setup costs');await idle();
+  await screen('review');
+  const plan=await save();
+  if(plan.value.version!==3||plan.value.intents.length||plan.value.canister_id||plan.value.neuron_id)throw Error('Ordinary form did not create a fresh unfunded v3 receipt');
+  await visible('Approve candidate setup');await heading('Add funds for setup');await screen('funding');
+  await writeEvidence(`${directory}/creation-plan.json`,plan.json);
+  await waitSignal('creation-funding-ready');
+  await reauthenticate('Continue with Internet Identity to fund setup');
+  await reauthenticate('Continue with Internet Identity to install the controller');
+  let saved=await save();
+  await writeEvidence(`${directory}/creation-controller-installed.json`,saved.json);
+  await waitSignal('creation-stake-ready');
+  // A fresh FundProvisioning agent must observe the fixture transport. Reload
+  // before signing stake and reacquire only the capabilities the UI requests.
+  await page.reload({waitUntil:'domcontentloaded'});await reauthenticate('Sign in with Internet Identity');await resume(saved);
+  await page.evaluate(async()=>{globalThis.fixtureMutationFault=await import('/generated/mutation-fault-probe.js');fixtureMutationFault.arm('losePayment');});
+  await reauthenticate('Continue with Internet Identity to install the controller');
+  await reauthenticate('Continue with Internet Identity to configure the neuron');
+  try{await reauthenticate('Continue with Internet Identity to fund setup');}catch(error){if(!/Application authentication rejected/.test(error.message))throw error;}
+  await heading('Checking an interrupted creation');
+  saved=await save();const unknown=saved.value.intents.at(-1);
+  if(unknown.kind!=='PayStake'||unknown.state!=='Unknown')throw Error('The original stake payment was not retained');
+  await writeEvidence(`${directory}/creation-stake-payment-unknown.json`,saved.json);
+  await screen('interrupted-payment');
+  await page.reload({waitUntil:'domcontentloaded'});await reauthenticate('Sign in with Internet Identity');await resume(saved);
+  await reauthenticate('Sign in to check the original request');await idle();
+  saved=await save();const payment=saved.value.intents.at(-1);
+  if(payment.state!=='Confirmed'||payment.id!==unknown.id||payment.request_binding.request_id!==unknown.request_binding.request_id)throw Error('Stake recovery did not settle the original request');
+  await reauthenticate('Continue with Internet Identity to install the controller');
+  await reauthenticate('Continue with Internet Identity to configure the neuron');
+  await heading('Commit the two-year lock');await screen('lock');
+  await page.click('[name=creation-lock-confirmed]');await visible('Commit the two-year lock');await idle();
+  saved=await save();await writeEvidence(`${directory}/creation-configured.json`,saved.json);
+  await heading('Register your Dendrite');await screen('register');
+
+  await fill('creation-proposer',String(fixture.managers[0]));
+  await visible('Review registration proposal');await idle();await signPrepared();
+  saved=await save();const registration=saved.value.intents.at(-1).references.proposal_id;
+  for(const manager of fixture.managers.slice(1,4))await managerVote(manager,saved);
+  await visible('Check proposal status');await idle();
+  await visible('Verify registration and begin rehearsal');await idle();
+  await screen('rehearsal');
+  // Install the reply-loss transport before the fresh Governance session.
+  saved=await save();await page.reload({waitUntil:'domcontentloaded'});
+  await page.evaluate(async()=>{globalThis.fixtureMutationFault=await import('/generated/mutation-fault-probe.js');});
+  await reauthenticate('Sign in with Internet Identity');await resume(saved);await owner();
+  await fill('creation-proposer',String(fixture.managers[0]));await visible('Review voting-power rehearsal');await idle();
+  let interrupted=false;
+  try{await signPrepared({loseProposal:true});}catch(error){if(!/Creation UI blocked:/.test(error.message))throw error;interrupted=true;}
+  saved=await save();const proposalIntent=saved.value.intents.at(-1);
+  if(!interrupted||proposalIntent.kind!=='Rehearsal'||proposalIntent.state!=='Unknown')throw Error('Lost rehearsal reply did not retain the original operation');
+  await writeEvidence(`${directory}/creation-rehearsal-unknown.json`,saved.json);
+  await waitSignal('creation-rehearsal-unknown-verified');await reopen(saved);await screen('interrupted-proposal');
+  await visible('Check original proposal');await idle();
+  saved=await save();const rehearsalIntent=saved.value.intents.at(-1);
+  if(rehearsalIntent.state!=='Confirmed'||rehearsalIntent.id!==proposalIntent.id||rehearsalIntent.request_binding.request_id!==proposalIntent.request_binding.request_id)throw Error('Rehearsal recovery replaced the original request');
+  const rehearsal=rehearsalIntent.references.proposal_id;
+  for(const manager of fixture.managers.slice(1,3))await managerVote(manager,saved);
+  await writeEvidence(`${directory}/creation-rehearsal.json`,JSON.stringify({proposal:rehearsal,registration,receipt:saved.value}));
+  await waitSignal('creation-rehearsal-verified');
+  await visible('Review controller balance before finalising');await idle();
+  await page.click('[name=creation-default-icp-consent]');await visible('Acknowledge controller balance');await idle();
+  await visible('Verify manager approval and final readiness');await idle();
+  saved=await save();await writeEvidence(`${directory}/creation-sealed.json`,saved.json);
+  await waitSignal('creation-sealed-dust-injected');await screen('finalise');
+  await visible('Stop controller for final review');await idle();
+  const c=saved.value.canister_id,t=saved.value.neuron_id;
+  const exactConsent=async()=>{await fill('confirm-controller',c);await fill('confirm-neuron',t);await page.click('[name=creation-risk-confirmed]');};
+  await exactConsent();await visible('Review removal of bootstrap code');await idle();await signPrepared();
+  saved=await save();await writeEvidence(`${directory}/creation-code-removed.json`,saved.json);
+  await waitSignal('creation-code-removal-verified');await reopen(saved);
+  await screen('controller-removal');
+  await exactConsent();await visible('Review removal of every controller');await idle();await signPrepared();
+  await heading('Your Dendrite is ready');await screen('ready');
+  saved=await save();await writeEvidence(`${directory}/creation-finalised.json`,saved.json);
+  await waitSignal('creation-finalisation-verified');
+  await page.click(`a[href="#/neuron/${t}"]`);
+  await page.waitForSelector('.control-panel',{timeout:90000});
+  await visible('Review voting-power refresh');await page.waitForSelector('.transaction-review');await page.click('[name=confirmation]');await visible('Submit exact reviewed request');
+  await page.waitForFunction(()=>/Proposal ID: \d+/.test(document.body.innerText),{timeout:90000});
+  const post=await page.$eval('body',el=>/Proposal ID: (\d+)/.exec(el.innerText)[1]);
+  for(const manager of fixture.managers.slice(1,3)){
+   page=participants[fixture.managers.indexOf(manager)].page;await page.bringToFront();
+   await page.evaluate(t=>location.hash=`#/neuron/${t}`,t);
+   await page.waitForSelector('.control-panel select',{timeout:90000});
+   await page.select('.control-panel select',String(manager));await fill('management-proposal',post);await visible('Review manager vote');await page.waitForSelector('.transaction-review');await page.click('[name=confirmation]');await visible('Submit exact reviewed request');
+   await page.waitForFunction(()=>!document.querySelector('.transaction-review'),{timeout:90000});
+  }
+  page=user.page;await screen('management');
+  await writeEvidence(`${directory}/creation-post-final-management.json`,JSON.stringify({proposal:post,target:t,controller:c}));
+  await waitSignal('creation-browser-verified');
+  await writeEvidence(`${directory}/production-v3-journey.json`,JSON.stringify({entry:'landing page Create a Dendrite link',receipt_version:saved.value.version,creation:saved.value.plan.creation_id,controller:c,neuron:t,registration,rehearsal,post_final_management:post,original_payment:payment.request_binding.request_id,original_rehearsal:proposalIntent.request_binding.request_id}));
+  if(denied.length)throw Error('Production browser attempted non-local traffic');
   return;
  }
  await page.bringToFront();console.error(JSON.stringify({phase:'creation route and profile'}));await page.evaluate(()=>location.hash='#/create');await page.waitForSelector('[name=creation-profile]');await page.select('[name=creation-profile]',production?'ProductionCandidate':'RecoverableTest');

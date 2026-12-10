@@ -411,7 +411,8 @@ pub fn coordinate(
     child: &mut Child,
     upgraded_frontend: Option<&[u8]>,
 ) {
-    let production = scenario == "creation-production";
+    let v3 = scenario == "creation-production-v3";
+    let production = scenario.starts_with("creation-production");
     let principal = signal(directory, "creation-principal", child);
     let p = Principal::from_text(principal["principal"].as_str().unwrap()).unwrap();
     let identities: Vec<Principal> = principal["participants"]
@@ -483,6 +484,19 @@ pub fn coordinate(
             "RecoverableTest"
         }
     );
+    assert_eq!(
+        plan["version"],
+        if v3 || scenario == "creation-guided" {
+            3
+        } else {
+            2
+        }
+    );
+    if v3 {
+        assert!(plan["intents"].as_array().unwrap().is_empty());
+        assert!(plan["canister_id"].is_null() && plan["neuron_id"].is_null());
+        assert_eq!(plan["plan"]["committed_topics"], serde_json::json!([4]));
+    }
     let bucket = hex::decode(plan["funding_subaccount"].as_str().unwrap()).unwrap();
     let funding_block = transfer_external(
         pic,
@@ -492,7 +506,7 @@ pub fn coordinate(
         },
         500_000_000,
     );
-    if production {
+    if production && !v3 {
         browser_clock::advance(pic, directory, Duration::from_secs(48 * 3600));
         creation::refresh_provisioning_quote(pic);
     }
@@ -501,7 +515,7 @@ pub fn coordinate(
         "creation-funding-ready",
         serde_json::json!({"block":funding_block,"now_ms":pic.get_time().as_nanos_since_unix_epoch()/1_000_000}),
     );
-    if production {
+    if production && !v3 {
         let converted = signal(directory, "creation-converted-before-first-create", child);
         assert!(converted["canister_id"].is_null());
         browser_clock::advance(pic, directory, Duration::from_secs(48 * 3600));
@@ -586,10 +600,10 @@ pub fn coordinate(
     let nonce = receipt_id(&installed["plan"], "nonce");
     let subaccount = l::staking_subaccount(c, nonce);
     let stake = receipt_id(&installed["plan"], "stake_e8s");
-    if production {
+    if production && !v3 {
         browser_clock::advance(pic, directory, Duration::from_secs(48 * 3600));
     }
-    let mut stake_block = if production {
+    let mut stake_block = if production && !v3 {
         transfer_external(
             pic,
             l::Account {
@@ -626,14 +640,14 @@ pub fn coordinate(
     }
     publish(
         directory,
-        if production {
+        if production && !v3 {
             "creation-stake-funded"
         } else {
             "creation-stake-ready"
         },
         serde_json::json!({"external_block":production.then_some(stake_block),"now_ms":pic.get_time().as_nanos_since_unix_epoch()/1_000_000}),
     );
-    let uncertain_payment = if !production {
+    let uncertain_payment = if !production || v3 {
         let receipt = signal(directory, "creation-stake-payment-unknown", child);
         let intent = receipt["intents"]
             .as_array()
@@ -657,12 +671,14 @@ pub fn coordinate(
             candid::Nat::from(stake),
             "lost signed payment actually funded the original staking account"
         );
-        browser_clock::advance(pic, directory, Duration::from_secs(59 * 86_400));
-        publish(
-            directory,
-            "creation-financial-90-day-clock",
-            serde_json::json!({"now_ms":pic.get_time().as_nanos_since_unix_epoch()/1_000_000}),
-        );
+        if !v3 {
+            browser_clock::advance(pic, directory, Duration::from_secs(59 * 86_400));
+            publish(
+                directory,
+                "creation-financial-90-day-clock",
+                serde_json::json!({"now_ms":pic.get_time().as_nanos_since_unix_epoch()/1_000_000}),
+            );
+        }
         Some(intent)
     } else {
         None
@@ -729,7 +745,7 @@ pub fn coordinate(
             .collect::<Vec<_>>(),
         managers
     );
-    if production {
+    if production && !v3 {
         browser_clock::advance(pic, directory, Duration::from_secs(31 * 86_400));
         publish(
             directory,
@@ -741,7 +757,7 @@ pub fn coordinate(
         assert_eq!(public_neuron(pic, t).account, subaccount);
         assert_eq!(pic.get_controllers(c), vec![p]);
     }
-    if production {
+    if production && !v3 {
         let held = signal(directory, "creation-registration-reserved", child);
         assert_eq!(held["canister"], c.to_text());
         catalogue_name_fault(pic, &identities, "Local creation candidate");
@@ -822,7 +838,7 @@ pub fn coordinate(
             serde_json::json!({"audit_retained":true,"classification":"native same-module upgrade of browser-created C; real signed proposal refusal"}),
         );
     }
-    if production {
+    if production && !v3 {
         let held = signal(directory, "creation-rehearsal-fee-held", child);
         assert_eq!(held["canister"], c.to_text());
         management_fee_fault(pic, &identities, 10_100_000_000);
@@ -861,7 +877,7 @@ pub fn coordinate(
             serde_json::json!({"fee":10_000,"original_request_retained":true}),
         );
     }
-    if production {
+    if production && !v3 {
         membership_boundary(pic, directory, child, &identities, t, "before");
     }
     let rehearsal_fee_baseline = public_neuron(pic, 11).neuron_fees_e8s;
@@ -893,7 +909,7 @@ pub fn coordinate(
             serde_json::json!({"unknown_retained":true,"proposal_fee_e8s":10_000}),
         );
     }
-    if production {
+    if production && !v3 {
         membership_boundary(pic, directory, child, &identities, t, "during");
     }
     let rehearsal = signal(directory, "creation-rehearsal", child);
@@ -937,7 +953,7 @@ pub fn coordinate(
         "creation-rehearsal-verified",
         serde_json::json!({"target":t,"now_ms":pic.get_time().as_nanos_since_unix_epoch()/1_000_000}),
     );
-    if production {
+    if production && !v3 {
         membership_boundary(pic, directory, child, &identities, t, "after");
     }
     if !production {
@@ -1013,60 +1029,68 @@ pub fn coordinate(
             },
             1,
         );
-        browser_clock::advance(pic, directory, Duration::from_secs(59 * 86_400));
-        publish(
-            directory,
-            "creation-code-removal-verified",
-            serde_json::json!({"now_ms":pic.get_time().as_nanos_since_unix_epoch()/1_000_000}),
-        );
-        let resumed = signal(directory, "creation-90-day-resumed", child);
-        assert!(resumed["now_ms"].as_u64().is_some());
-        assert_eq!(public_neuron(pic, t).account, subaccount);
-        assert_eq!(pic.get_controllers(c), vec![p]);
-        let held = signal(directory, "creation-controller-removal-held", child);
-        assert_eq!(held["canister"], c.to_text());
-        assert_eq!(held["neuron"], t.to_string());
-        assert!(
-            pic.canister_status(c, Some(p))
-                .unwrap()
-                .module_hash
-                .is_none()
-        );
-        assert_eq!(pic.get_controllers(c), vec![p]);
-        // The exact signed request is held inside Chrome after final preflight.
-        // No envelope or reusable delegation crosses this coordinator boundary.
-        transfer_external(
-            pic,
-            l::Account {
-                owner: c,
-                subaccount: None,
-            },
-            4,
-        );
-        publish(
-            directory,
-            "creation-final-dust-injected",
-            serde_json::json!({}),
-        );
-        let denied = signal(directory, "creation-signed-creator-denied", child);
-        for field in ["controller", "bootstrap"] {
-            assert_eq!(denied[field]["canister"], c.to_text());
-            assert_eq!(denied[field]["principal"], p.to_text());
+        if v3 {
+            publish(
+                directory,
+                "creation-code-removal-verified",
+                serde_json::json!({}),
+            );
+        } else {
+            browser_clock::advance(pic, directory, Duration::from_secs(59 * 86_400));
+            publish(
+                directory,
+                "creation-code-removal-verified",
+                serde_json::json!({"now_ms":pic.get_time().as_nanos_since_unix_epoch()/1_000_000}),
+            );
+            let resumed = signal(directory, "creation-90-day-resumed", child);
+            assert!(resumed["now_ms"].as_u64().is_some());
+            assert_eq!(public_neuron(pic, t).account, subaccount);
+            assert_eq!(pic.get_controllers(c), vec![p]);
+            let held = signal(directory, "creation-controller-removal-held", child);
+            assert_eq!(held["canister"], c.to_text());
+            assert_eq!(held["neuron"], t.to_string());
             assert!(
-                denied[field]["credential_valid_until_ns"]
-                    .as_str()
+                pic.canister_status(c, Some(p))
                     .unwrap()
-                    .parse::<u128>()
-                    .unwrap()
-                    > denied[field]["now_ns"]
+                    .module_hash
+                    .is_none()
+            );
+            assert_eq!(pic.get_controllers(c), vec![p]);
+            // The exact signed request is held inside Chrome after final preflight.
+            // No envelope or reusable delegation crosses this coordinator boundary.
+            transfer_external(
+                pic,
+                l::Account {
+                    owner: c,
+                    subaccount: None,
+                },
+                4,
+            );
+            publish(
+                directory,
+                "creation-final-dust-injected",
+                serde_json::json!({}),
+            );
+            let denied = signal(directory, "creation-signed-creator-denied", child);
+            for field in ["controller", "bootstrap"] {
+                assert_eq!(denied[field]["canister"], c.to_text());
+                assert_eq!(denied[field]["principal"], p.to_text());
+                assert!(
+                    denied[field]["credential_valid_until_ns"]
                         .as_str()
                         .unwrap()
                         .parse::<u128>()
                         .unwrap()
-            );
+                        > denied[field]["now_ns"]
+                            .as_str()
+                            .unwrap()
+                            .parse::<u128>()
+                            .unwrap()
+                );
+            }
+            assert_eq!(denied["controller"]["controller_denied"], true);
+            assert_eq!(denied["bootstrap"]["code_unavailable"], true);
         }
-        assert_eq!(denied["controller"]["controller_denied"], true);
-        assert_eq!(denied["bootstrap"]["code_unavailable"], true);
         let finalised = signal(directory, "creation-finalised", child);
         assert_eq!(finalised["canister_id"], c.to_text());
         assert!(pic.get_controllers(c).is_empty());
@@ -1081,16 +1105,30 @@ pub fn coordinate(
         );
         assert_eq!(
             stranded,
-            candid::Nat::from(100_000_007u64),
+            candid::Nat::from(if v3 { 100_000_003u64 } else { 100_000_007u64 }),
             "acknowledged funds remain; no sweep or invented refund"
         );
         assert_eq!(public_neuron(pic, t).cached_neuron_stake_e8s, stake);
         let result: Result<dendrite_types::ComplianceReport, candid::Reserved> =
             update(pic, verifier, Principal::anonymous(), "check_neuron", t);
+        let report = result.unwrap();
         assert_eq!(
-            result.unwrap().overall_status,
+            report.overall_status,
             dendrite_types::ComplianceStatus::Compliant
         );
+        if v3 {
+            assert!(
+                report
+                    .rules
+                    .iter()
+                    .all(|rule| rule.status == dendrite_types::RuleStatus::Pass)
+            );
+            fs::write(
+                directory.join("production-v3-standard.json"),
+                serde_json::to_vec_pretty(&report).unwrap(),
+            )
+            .unwrap();
+        }
         assert!(
             pic.update_call(c, p, "advance", candid::encode_args(((),)).unwrap())
                 .is_err()
