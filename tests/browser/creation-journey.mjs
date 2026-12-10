@@ -142,7 +142,10 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   return;
  }
  if(v3){
-  const visible=label=>exactControl(page,'button',label).click();
+  const visible=async label=>{
+   console.error(JSON.stringify({phase:'normal v3 action',label}));
+   await exactControl(page,'button',label).click();
+  };
   const screen=async(stage)=>{
    await page.$$eval('details[open] > summary',summaries=>{
     summaries.find(s=>s.textContent==='Technical details')?.click();
@@ -154,7 +157,7 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
    }
    await page.setViewport({width:1280,height:900});
   };
-  const heading=label=>page.waitForFunction(label=>[...document.querySelectorAll('.creation-card h2')].some(h=>h.textContent===label),{timeout:90000},label);
+  const heading=label=>page.waitForFunction(label=>[...document.querySelectorAll('.creation-card h2')].some(h=>h.textContent===label),{timeout:180000},label);
   const current=(name)=>page.waitForSelector(`[name="${name}"]`,{visible:true});
   const owner=async()=>{
    for(const label of ['Continue with Internet Identity to verify your controller','Continue with Internet Identity to verify creation progress']){

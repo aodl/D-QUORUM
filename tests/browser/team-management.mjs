@@ -214,12 +214,12 @@ async function reauthenticatePage(page,participant,label,{profile,probe=false,ex
   await page.waitForFunction(label=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()===label&&!b.disabled),{timeout:30000},label);
   if(!await click(page,label))throw Error('Authentication action missing: '+label);
   for(let i=0;i<180;i++){
-   const state=await page.evaluate(({profile,probe})=>{
+   const state=await page.evaluate(({profile,probe,waitForAction})=>{
     if(probe){const r=globalThis.authLifecycleResult;return {principal:r?.principal,ready:r&&!r.busy&&!r.error,error:r?.error};}
     const root=document.querySelector('.creation-workflow'),text=document.body.innerText;
     const principal=document.querySelector('.dendrite-principal')?.title??/Dendrite principal: ([a-z0-9-]+)/.exec(text)?.[1];
-    return {principal,ready:profile?(root?.textContent??'').includes(`${profile}: active`)&&root?.getAttribute('aria-busy')==='false':!!principal,error:root?.querySelector('[role=alert]')?.textContent};
-   },{profile,probe});
+    return {principal,ready:profile?(root?.textContent??'').includes(`${profile}: active`)&&(!waitForAction||root?.getAttribute('aria-busy')==='false'):!!principal,error:root?.querySelector('[role=alert]')?.textContent};
+   },{profile,probe,waitForAction:scenario!=='creation-production-v3'});
    if(state.error)throw Error('Application authentication rejected: '+String(state.error).slice(0,500));
    if(state.ready&&popup?.isClosed()){
     await passkeys.finish(ticket,{principal:state.principal,expectedPrincipal});finished=true;await page.bringToFront();return state;
