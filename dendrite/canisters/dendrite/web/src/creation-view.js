@@ -324,12 +324,13 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
   function guidedProduction(){
     const r=c.receipt,p=c.plan,o=c.observed,phase=kind(o.state?.phase);
     const box=element("section",undefined,"creation-card");
-    const finalised=o.finalised||Boolean(r.sealed_witness&&o.system&&!o.system.moduleHash
-      &&o.system.controllers.length===0&&r.intents.some(i=>i.kind==="ClearControllers"&&i.state==="Confirmed"));
+    const pending=r.intents.find(i=>["Unknown","Prepared"].includes(i.state));
+    const teardownPending=["Uninstall","ClearControllers"].includes(pending?.kind)&&!c.prepared;
+    const finalised=!teardownPending&&(o.finalised||Boolean(r.sealed_witness&&o.system&&!o.system.moduleHash
+      &&o.system.controllers.length===0&&r.intents.some(i=>i.kind==="ClearControllers"&&i.state==="Confirmed")));
     const verdict=kind(o.report?.overall_status);
     const completed=finalised&&verdict==="Compliant";
     const codeRemoved=o.system&&!o.system.moduleHash&&r.sealed_witness;
-    const pending=r.intents.find(i=>["Unknown","Prepared"].includes(i.state));
     const confirm=(label,name,action)=>{
       const acknowledge=field(label,name,false,"checkbox");
       box.append(acknowledge.wrap,primary(action.label,()=>action.run(acknowledge.input.checked)));
@@ -357,6 +358,9 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
         link,primary("Check Standard verification",refresh));
     }else if(c.prepared){
       box.append(exactRequest({guided:true}));
+    }else if(teardownPending){
+      box.append(element("p","The original finalisation action is unconfirmed. Check its certified result before proceeding."),
+        primary("Check original finalisation action",async()=>{await c.reconcileTeardown();await refresh();}));
     }else if(!c.hasCapability("ManageBootstrap")){
       box.append(reauthenticate("Continue with Internet Identity to verify your controller","ManageBootstrap"));
     }else if(!codeRemoved&&!o.stopped&&!c.hasCapability("CallBootstrap")){
@@ -365,8 +369,6 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
       box.append(element("p","Check the original request before continuing. Its outcome must be reconciled before making a replacement request."));
       if(["Registration","Rehearsal"].includes(pending.kind)){
         box.append(primary("Check original proposal",async()=>{await c.readOriginalProposalReply();await refresh();}));
-      }else if(["Uninstall","ClearControllers"].includes(pending.kind)){
-        box.append(primary("Check original finalisation action",async()=>{await c.reconcileTeardown();await refresh();}));
       }
     }else if(r.sealed_witness){
       box.append(element("p",`Controller canister ${r.canister_id}`));
