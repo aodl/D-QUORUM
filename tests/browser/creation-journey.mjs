@@ -184,14 +184,17 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   await page.bringToFront();
   await page.waitForSelector('a[href="#/create"]',{visible:true});
   await page.click('a[href="#/create"]');
-  await (await current('creation-profile')).select('ProductionCandidate');
-  for(const manager of fixture.managers){
-   await page.waitForFunction(id=>Array.from(document.querySelector('[name=production-manager]')?.options??[]).some(o=>o.value===id),{},String(manager));
-   await (await current('production-manager')).select(String(manager));
+  // Manager catalogue updates can replace setup controls while they are visible.
+  // Re-resolve each input before acting and verify each resulting selection.
+  await fill('creation-profile','ProductionCandidate');
+  for(const manager of fixture.managers)await fill('production-manager',String(manager));
+  await fill('add-topic','4');
+  for(const manager of fixture.managers.slice(0,3)){
+   const selector=`[name="delegate-4-${manager}"]`;
+   await page.locator(`${selector}:not(:checked)`).click();
+   await page.waitForSelector(`${selector}:checked`);
   }
-  await (await current('add-topic')).select('4');
-  for(const manager of fixture.managers.slice(0,3))await (await current(`delegate-4-${manager}`)).click();
-  await (await current('defaultNeuronId')).select('18422777432977120264');
+  await fill('defaultNeuronId','18422777432977120264');
   await fill('name','Local creation candidate');
   await fill('description','An independently managed Dendrite created through the ordinary production journey.');
   await screen('setup');
