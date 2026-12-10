@@ -320,6 +320,14 @@ test("normal v3 production resumes the original proposal and verifies finished r
     f.view.render(f.root);
     assert.ok(button(f.root,"Check original proposal"));
     assert.ok(!button(f.root,"Review voting-power rehearsal"));
+    f.c.receipt.intents=[];
+    f.c.observed.state.phase={Sealed:null};
+    f.c.observed.state.rehearsal_proposal=[23n];
+    f.view.render(f.root);
+    assert.ok(!button(f.root,"Stop controller for final review"));
+    await button(f.root,"Recover verified readiness").click();
+    assert.deepEqual(f.calls.at(-2),{name:"seal",args:[23n]});
+
     f.c.receipt.intents=[{kind:"ClearControllers",state:"Confirmed"}];
     f.c.receipt.sealed_witness={};
     f.c.observed={system:{moduleHash:null,controllers:[]},report:{overall_status:{Compliant:null}}};

@@ -179,9 +179,10 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
     finally{await ready.dispose();}
    }
   };
-  const reopen=async(saved)=>{
-   await page.reload({waitUntil:'domcontentloaded'});await reauthenticate('Sign in with Internet Identity');
-   await resume(saved);await owner();
+  const reopen=async(saved,{observeReadiness=false}={})=>{
+   await page.reload({waitUntil:'domcontentloaded'});
+   if(observeReadiness)await page.evaluate(async()=>{globalThis.fixtureMutationFault=await import('/generated/mutation-fault-probe.js');});
+   await reauthenticate('Sign in with Internet Identity');await resume(saved);await owner();
   };
   const managerVote=async(manager,receipt)=>{
    const original=page,participant=participants[fixture.managers.indexOf(manager)];page=participant.page;
@@ -265,7 +266,7 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   saved=await save();const proposalIntent=saved.value.intents.at(-1);
   if(!interrupted||proposalIntent.kind!=='Rehearsal'||proposalIntent.state!=='Unknown')throw Error('Lost rehearsal reply did not retain the original operation');
   await writeEvidence(`${directory}/creation-rehearsal-unknown.json`,saved.json);
-  await waitSignal('creation-rehearsal-unknown-verified');await reopen(saved);await screen('interrupted-proposal');
+  await waitSignal('creation-rehearsal-unknown-verified');await reopen(saved,{observeReadiness:true});await screen('interrupted-proposal');
   await visible('Check original proposal');await idle();
   saved=await save();const rehearsalIntent=saved.value.intents.at(-1);
   if(rehearsalIntent.state!=='Confirmed'||rehearsalIntent.id!==proposalIntent.id||rehearsalIntent.request_binding.request_id!==proposalIntent.request_binding.request_id)throw Error('Rehearsal recovery replaced the original request');
@@ -275,8 +276,18 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   await waitSignal('creation-rehearsal-verified');
   await visible('Review controller balance before finalising');await idle();
   await page.click('[name=creation-default-icp-consent]');await visible('Acknowledge controller balance');await idle();
-  await visible('Verify manager approval and final readiness');await idle();
-  saved=await save();await writeEvidence(`${directory}/creation-sealed.json`,saved.json);
+  await page.evaluate(()=>fixtureMutationFault.arm('loseSeal'));
+  let readinessInterrupted=false;
+  try{await visible('Verify manager approval and final readiness');await idle();}
+  catch(error){if(!/Creation UI blocked:/.test(error.message))throw error;readinessInterrupted=true;}
+  const lostReadiness=await page.evaluate(()=>fixtureMutationFault.state());
+  saved=await save();
+  if(!readinessInterrupted||lostReadiness.lostReplies!==1||saved.value.sealed_witness)throw Error('Readiness reply was not lost after the original dispatch');
+  await reopen(saved);await screen('interrupted-readiness');
+  await visible('Recover verified readiness');await idle();
+  saved=await save();
+  if(!saved.value.sealed_witness)throw Error('The certified readiness checkpoint was not recovered');
+  await writeEvidence(`${directory}/creation-sealed.json`,saved.json);
   await waitSignal('creation-sealed-dust-injected');await screen('finalise');
   await visible('Stop controller for final review');await idle();
   const c=saved.value.canister_id,t=saved.value.neuron_id;
@@ -317,7 +328,7 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   page=restoredCreator;await screen('management');
   await writeEvidence(`${directory}/creation-post-final-management.json`,JSON.stringify({proposal:post,target:t,controller:c}));
   await waitSignal('creation-browser-verified');
-  await writeEvidence(`${directory}/production-v3-journey.json`,JSON.stringify({entry:'landing page Create a Dendrite link',receipt_version:saved.value.version,creation:saved.value.plan.creation_id,controller:c,neuron:t,registration,rehearsal,post_final_management:post,original_payment:payment.request_binding.request_id,original_rehearsal:proposalIntent.request_binding.request_id,receipt_restored_in_fresh_context:true}));
+  await writeEvidence(`${directory}/production-v3-journey.json`,JSON.stringify({entry:'landing page Create a Dendrite link',receipt_version:saved.value.version,creation:saved.value.plan.creation_id,controller:c,neuron:t,registration,rehearsal,post_final_management:post,original_payment:payment.request_binding.request_id,original_rehearsal:proposalIntent.request_binding.request_id,receipt_restored_in_fresh_context:true,readiness_recovered_after_lost_reply:lostReadiness.faultRequestIds[0]}));
   if(denied.length)throw Error('Production browser attempted non-local traffic');
   return;
  }

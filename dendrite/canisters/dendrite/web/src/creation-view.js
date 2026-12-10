@@ -344,14 +344,14 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
       box.append(acknowledge.wrap,primary(action.label,()=>action.run(acknowledge.input.checked)));
     };
     const latest=kind=>r.intents.findLast(i=>i.kind===kind&&i.state==="Confirmed")?.references.proposal_id;
-    const stage=completed?5:r.sealed_witness||latest("Rehearsal")?4:phase==="AwaitingLock"?2:3;
+    const stage=completed?5:r.sealed_witness||phase==="Sealed"||latest("Rehearsal")?4:phase==="AwaitingLock"?2:3;
     let checkpointVisible=Boolean(c.prepared);
     const refresh=()=>c.refresh();
     const reauthenticate=(label,profile)=>primary(label,async()=>{await c.connect(profile);await refresh();});
 
     box.append(element("h2",completed?"Your Dendrite is ready":finalised?"Controller removed":pending&&!c.prepared?"Check an interrupted creation":
       phase==="Recovering"?"Stake withdrawal":phase==="Recovered"?"Stake returned":
-      phase==="AwaitingLock"?"Commit the two-year lock":r.sealed_witness?"Finalise your Dendrite":
+      phase==="AwaitingLock"?"Commit the two-year lock":r.sealed_witness||phase==="Sealed"?"Finalise your Dendrite":
       phase==="Rehearsing"||latest("Rehearsal")?"Verify manager approval":"Register your Dendrite"),
     element("p",`${p.metadata[0]?.name??"Dendrite"} · Neuron ${r.neuron_id}`));
     if(completed){
@@ -391,6 +391,9 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
         checkpointVisible=true;
         box.append(element("p","Readiness was verified. Save the recovery receipt, then stop the controller before reviewing permanent removal of its code."),checkpoint(),primary("Stop controller for final review",()=>c.stop()));
       }
+    }else if(phase==="Sealed"&&o.state.rehearsal_proposal[0]!==undefined){
+      box.append(element("p","Readiness was recorded on-chain. Recover the verified checkpoint and save your receipt before continuing."),
+        primary("Recover verified readiness",async()=>{await c.seal(o.state.rehearsal_proposal[0]);await refresh();}));
     }else if(phase==="Recovering"||phase==="Recovered"){
       const unlock=o.target?.dissolve_state?.[0]?.WhenDissolvedTimestampSeconds;
       if(phase==="Recovered")box.append(element("p","The original stake return is confirmed. The controller remains under your authority."));

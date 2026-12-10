@@ -538,8 +538,21 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
     async reviewDefaultIcp(){return run(async check=>{guard();await verifyC();await target();observed.controllerIcpBalance=await readControllerIcp(ownCanister());check();});},
     async acknowledgeDefaultIcp({confirmed:approved=false}={}){return run(async check=>{guard();if(!approved||observed.controllerIcpBalance===undefined||!receipt.canister_id||!receipt.neuron_id||variant(plan.profile)!=="ProductionCandidate")throw Error("Explicitly acknowledge the unused default-account balance and future arrivals for exact C/T.");await verifyC();await target();observed.controllerIcpBalance=await readControllerIcp(ownCanister());check();if(!acknowledgedDefaultIcp(receipt))checkpointCreation(receipt,"DefaultIcpAcknowledged",defaultIcpAcknowledgement(receipt));savedDigest=undefined;});},
     async readiness(){return run(async check=>{const result=await readiness();check();return result;});},
-    async seal(proposalId){return run(async check=>{guard();await state();verifyTargetFollowing(await target());await verifyRehearsal(proposalId,observed.state.rehearsal_started_at[0]);check();unwrap(await actorFor("CallBootstrap").bootstrap.advance({revision:plan.revision,step:{Seal:proposalId}}));check();
-      const proof=await bootstrapStatusWithWitness(actorFor("CallBootstrap").bootstrap,plan.revision);if(variant(unwrap(proof.value).phase)!=="Sealed")throw Error("Bootstrap did not seal.");receipt.sealed_witness=proof.witness;await readiness();checkpointCreation(receipt,"Sealed",{witness:proof.witness.request_id});savedDigest=undefined;});},
+    async seal(proposalId){return run(async check=>{
+      guard();
+      const current=await state();
+      verifyTargetFollowing(await target());
+      await verifyRehearsal(proposalId,current.rehearsal_started_at[0]);
+      check();
+      const bootstrap=actorFor("CallBootstrap").bootstrap;
+      if(variant(current.phase)!=="Sealed")unwrap(await bootstrap.advance({revision:plan.revision,step:{Seal:proposalId}}));
+      check();
+      const proof=await bootstrapStatusWithWitness(bootstrap,plan.revision),sealed=bindState(unwrap(proof.value));
+      if(variant(sealed.phase)!=="Sealed"||sealed.rehearsal_proposal[0]!==proposalId)throw Error("The certified readiness checkpoint does not match the reviewed rehearsal.");
+      receipt.sealed_witness=proof.witness;
+      await readiness();
+      checkpointCreation(receipt,"Sealed",{witness:proof.witness.request_id});savedDigest=undefined;
+    });},
     async stop(){return run(async check=>{const ready=await readiness();if(savedDigest!==receiptContentDigest(receipt))throw Error("Export the final sealed receipt before stopping/uninstalling.");check();const m=actorFor("ManageBootstrap").management;await m.stop_canister({canister_id:ownCanister()});check();const status=await m.canister_status({canister_id:ownCanister()});verifySealedControllerChanges(ready.s,await controllerHistory());if(variant(status.status)!=="stopped")throw Error("Canister is not confirmed quiescent.");observed.stopped=true;});},
     async prepareUninstall({typedCanister,typedNeuron,confirmed:approved=false}={}){return run(async check=>{guard();if(!approved||typedCanister!==receipt.canister_id||typedNeuron!==receipt.neuron_id)throw Error("Confirm the complete exact C and T identities separately for code removal.");
       const ready=await readiness({quiescent:true});
