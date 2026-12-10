@@ -207,7 +207,7 @@ async function authenticateAttempt(index){
 }
 // Each authentication owns a normal SDK popup. Only the selected synthetic
 // participant's hardware is restored; no window, RPC or session is reused.
-async function reauthenticatePage(page,participant,label,{profile,probe=false,expectedPrincipal=participant.principal}={}){
+async function reauthenticatePage(page,participant,label,{profile,probe=false,expectedPrincipal=participant.principal,waitForAction=true}={}){
  const ticket=await passkeys.begin(page,participant.label,profile??'Governance');let popup,finished=false;
  const opened=p=>{popup=p;};page.on('popup',opened);
  try{
@@ -219,7 +219,7 @@ async function reauthenticatePage(page,participant,label,{profile,probe=false,ex
     const root=document.querySelector('.creation-workflow'),text=document.body.innerText;
     const principal=document.querySelector('.dendrite-principal')?.title??/Dendrite principal: ([a-z0-9-]+)/.exec(text)?.[1];
     return {principal,ready:profile?(root?.textContent??'').includes(`${profile}: active`)&&(!waitForAction||root?.getAttribute('aria-busy')==='false'):!!principal,error:root?.querySelector('[role=alert]')?.textContent};
-   },{profile,probe,waitForAction:scenario!=='creation-production-v3'});
+   },{profile,probe,waitForAction});
    if(state.error)throw Error('Application authentication rejected: '+String(state.error).slice(0,500));
    if(state.ready&&popup?.isClosed()){
     await passkeys.finish(ticket,{principal:state.principal,expectedPrincipal});finished=true;await page.bringToFront();return state;

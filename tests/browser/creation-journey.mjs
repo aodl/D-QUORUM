@@ -59,7 +59,7 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   const profile={'Consent to funding capability':'FundProvisioning','Consent to controller management capability':'ManageBootstrap','Consent to exact bootstrap capability':'CallBootstrap',
    'Continue with Internet Identity to verify your controller':'ManageBootstrap','Continue with Internet Identity to verify creation progress':'CallBootstrap',
    'Continue with Internet Identity to fund setup':'FundProvisioning','Sign in to check the original request':'FundProvisioning','Continue with Internet Identity to install the controller':'ManageBootstrap','Continue with Internet Identity to configure the neuron':'CallBootstrap'}[label];
-  await reauthenticatePage(page,participant,label,{profile});
+  await reauthenticatePage(page,participant,label,{profile,waitForAction:!v3});
  }
  async function renewParticipants(clock,saved,{all=false}={}){
   const observation=await advanceCreationBrowserClocks(participants,clock.now_ms);
