@@ -48,30 +48,47 @@ export function directImpact(operation) {
   return undefined;
 }
 
-export function renderExactNnsReview(pipeline, review, onSettlement, setControlsDisabled = () => {}) {
+export function renderExactNnsReview(pipeline, review, onSettlement, setControlsDisabled = () => {}, {creation=false} = {}) {
   const root = document.createElement("section"); root.className = "transaction-review";
-  root.append(
-    element("h3", "Exact NNS request review"),
-    element("p", `Authenticated principal: ${review.principal}`),
-    element("p", `Operation: ${review.operation}`),
-  );
-  if (review.kind === "SubmitManageNeuronProposal") root.append(
-    element("p", `Dendrite managed target: ${review.managedNeuronId} — ${review.targetName}`),
-    element("p", `Proposer manager: ${review.proposerManagerNeuronId} — ${review.managerName}`),
-  );
-  else root.append(
-    element("p", `Dendrite context: ${review.dendriteContextNeuronId} — ${review.targetName}`),
-    element("p", `Direct NNS mutation target: ${review.mutationNeuronId} — ${review.managerName}`),
-  );
-  for (const detail of review.details) root.append(element("p", detail));
-  const impact = directImpact(review.operation); if (impact) root.append(element("p", impact));
-  root.append(element("p", `Encoded request SHA-256: ${review.requestDigest}`), element("p", "Exact typed Candid value:"), element("pre", exactValue(review.request)));
-  if (review.kind === "SubmitManageNeuronProposal") root.append(
-    element("p", `Current proposal fee: ${review.reviewedFeeE8s} e8s (${formatE8s(review.reviewedFeeE8s)} ICP). Manager minted stake: ${review.mintedStakeE8s} e8s.`),
-    element("p", `Current distinct managers: ${review.managerCount}; quorum: ${review.quorum ?? "unavailable"}. The proposer automatically votes Yes; each distinct target manager has one vote.`),
-    element("p", "The Neuron Management proposal fee is charged on submission and is not reimbursed if the proposal is adopted."),
-    element("p", "No NNS simulation was performed: the pinned NNS does not support simulation for this request type."),
-  );
+  if (creation) {
+    const registration=review.kind==="DirectCreationRegistration";
+    root.append(
+      element("h3",registration?"Approve registration proposal":"Approve voting-power rehearsal"),
+      element("p",`${review.targetName} · Neuron ${review.dendriteContextNeuronId}`),
+      element("p",`Proposing neuron ${review.mutationNeuronId} · ${review.managerName}`),
+      element("p",registration
+        ?`NNS Governance must adopt and execute registration. If the proposal is rejected, the proposing neuron can lose ${formatE8s(review.reviewedFeeE8s)} ICP.`
+        :`The proposing neuron pays ${formatE8s(review.reviewedFeeE8s)} ICP on submission. Approval requires ${review.quorum} of ${review.managerCount} distinct managers, including the proposer’s Yes vote.`)
+    );
+    const request = document.createElement("details");
+    request.append(element("summary","Exact Governance request"),
+      element("p",`Signing principal ${review.principal}. SHA-256 ${review.requestDigest}.`),
+      ...review.details.map(detail=>element("p",detail)),element("pre",exactValue(review.request)));
+    root.append(request);
+  } else {
+    root.append(
+      element("h3", "Exact NNS request review"),
+      element("p", `Authenticated principal: ${review.principal}`),
+      element("p", `Operation: ${review.operation}`),
+    );
+    if (review.kind === "SubmitManageNeuronProposal") root.append(
+      element("p", `Dendrite managed target: ${review.managedNeuronId} — ${review.targetName}`),
+      element("p", `Proposer manager: ${review.proposerManagerNeuronId} — ${review.managerName}`),
+    );
+    else root.append(
+      element("p", `Dendrite context: ${review.dendriteContextNeuronId} — ${review.targetName}`),
+      element("p", `Direct NNS mutation target: ${review.mutationNeuronId} — ${review.managerName}`),
+    );
+    for (const detail of review.details) root.append(element("p", detail));
+    const impact = directImpact(review.operation); if (impact) root.append(element("p", impact));
+    root.append(element("p", `Encoded request SHA-256: ${review.requestDigest}`), element("p", "Exact typed Candid value:"), element("pre", exactValue(review.request)));
+    if (review.kind === "SubmitManageNeuronProposal") root.append(
+      element("p", `Current proposal fee: ${review.reviewedFeeE8s} e8s (${formatE8s(review.reviewedFeeE8s)} ICP). Manager minted stake: ${review.mintedStakeE8s} e8s.`),
+      element("p", `Current distinct managers: ${review.managerCount}; quorum: ${review.quorum ?? "unavailable"}. The proposer automatically votes Yes; each distinct target manager has one vote.`),
+      element("p", "The Neuron Management proposal fee is charged on submission and is not reimbursed if the proposal is adopted."),
+      element("p", "No NNS simulation was performed: the pinned NNS does not support simulation for this request type."),
+    );
+  }
   const confirmation = input("confirmation"); confirmation.type = "checkbox";
   const label = document.createElement("label"); label.append(confirmation, document.createTextNode(" I have reviewed this exact request"));
   root.append(label);

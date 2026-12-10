@@ -1,4 +1,4 @@
-import {defaultIcpDisclosure} from "./creation-default-icp.js";
+import {acknowledgedDefaultIcp,defaultIcpDisclosure} from "./creation-default-icp.js";
 import {element} from "./dom.js";
 import {exactValue,renderExactNnsReview} from "./control-panel.js";
 import {formatE8s} from "./transaction.js";
@@ -15,7 +15,7 @@ const details=(label,body)=>{const root=document.createElement("details");root.a
 const ids=text=>text.split(",").map(s=>s.trim()).filter(Boolean);
 
 export function createCreationView({controller,copyText=()=>{},signedIn=()=>false,route=()=>"create",isCurrent=()=>true,owner=()=>undefined}){
-  let root,error,copied,proofInput="",typedC="",typedT="",riskConfirmed=false,confirmationStage,editing=false;
+  let root,error,copied,voteResult,productionProposer="",proofInput="",typedC="",typedT="",riskConfirmed=false,confirmationStage,editing=false;
   let discovery,catalogue,managerId="",teamManagerId="",idFallback=false,savedCreations,lookupFor,approved=false,working=false,progress,poll;
   let productionManagers=[],productionTopics=[],productionDelegates={};
   const openDetails=new Set();
@@ -32,14 +32,15 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     box.append(element("p","Use a recovery file from this creation and sign in as its original creator."),file,details("Recovery-only options",limited.wrap));return box;}
   function teamVotePanel(){if(!c.teamVote)return document.createElement("div");const box=section("Independent manager creation vote"),file=document.createElement("input");file.type="file";file.accept="application/json,.json";file.name="creation-team-receipt";
     file.setAttribute("aria-label","Import creator receipt for a manager vote");
-    file.addEventListener("change",act(async()=>{if(!file.files?.length)return;if(file.files[0].size>524288)throw Error("Receipt exceeds its size bound.");await c.teamVote.import(await file.files[0].text());}));
-    box.append(element("p","Use your own II identity and manager authority. The creator receipt proves an exact provisional creation proposal; it grants no owner authority. Individual ballots remain caller-filtered. Execution proves the recorded electorate reached quorum, not uninterrupted historical membership."),file);
+    file.addEventListener("change",act(async()=>{if(!file.files?.length)return;if(file.files[0].size>524288)throw Error("Receipt exceeds its size bound.");voteResult=undefined;await c.teamVote.import(await file.files[0].text());}));
+    box.append(element("p","Open the proposal file from the creator, select your manager neuron and review the vote with your own Internet Identity."),file);
     if(c.teamVote.imported){
       const manager=field("Your existing manager neuron ID","creation-team-manager",teamManagerId);
       manager.input.addEventListener("input",()=>{teamManagerId=manager.input.value;});
       box.append(element("p","Proposal file loaded.","status"),manager.wrap,button("Review exact creation Yes vote",()=>c.teamVote.prepare(parseNeuronId(teamManagerId))));
     }
-    const pending=c.teamVote.prepared;if(pending){const approve=field(" I reviewed this exact manager Yes vote","creation-team-consent",false,"checkbox");box.append(element("p",`Principal ${pending.principal}; manager ${pending.manager}; proposal ${pending.id}; target ${pending.target}.`),details("Exact vote request",element("pre",exactValue(pending.request))),approve.wrap,button("Sign exact manager creation vote",()=>c.teamVote.submit({confirmed:approve.input.checked})));}
+    if(voteResult)box.append(element("p",`Your Yes vote on proposal ${voteResult} was accepted by Governance.`,"status"));
+    const pending=c.teamVote.prepared;if(pending){const approve=field(" I reviewed this exact manager Yes vote","creation-team-consent",false,"checkbox");box.append(element("p",`${pending.kind==="Registration"?"Register":"Refresh voting power for"} ${pending.name??"neuron"} (${pending.target}). Your Yes vote uses manager ${pending.manager} on proposal ${pending.id}.`),details("Exact vote request",element("pre",exactValue(pending.request))),approve.wrap,button("Sign exact manager creation vote",async()=>{voteResult=await c.teamVote.submit({confirmed:approve.input.checked});}));}
     return box;
   }
   function planForm(){const form=document.createElement("form"),profile=document.createElement("select");profile.name="creation-profile";
@@ -218,7 +219,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
   }
   function creationSteps(test,index){
     const steps=element("ol",undefined,"creation-steps");
-    (test?["Set up","Review","Create","Ready"]:["Set up","Review","Create","Register","Finalise"]).forEach((name,i)=>{
+    (test?["Set up","Review","Create","Ready"]:["Set up","Review","Create","Register","Finalise","Ready"]).forEach((name,i)=>{
       const li=element("li",name);
       if(i===index)li.setAttribute("aria-current","step");
       steps.append(li);
@@ -259,10 +260,17 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
       }else box.append(element("p",`ICP Ledger block ${o.state.disbursement_block[0]}.`));
       if(c.prepared)box.append(exactRequest());
     }else if(index===1){
-      box.append(element("h2","Review setup costs"),element("p",`Manager: ${managerNames.join(", ")}`));
+      box.append(element("h2","Review setup costs"),element("p",`${test?"Manager":"Managers"}: ${managerNames.join(", ")}`));
+      if(!test){
+        const topics=p.following.filter(f=>p.committed_topics.includes(f.topic));
+        const following=p.following.find(f=>f.topic===0)?.followees[0];
+        const defaultName=new Map([["2947465672511369","Alpha vote"],["18363645821499695760","Omega vote"],["18422777432977120264","Omega reject"]]).get(String(following));
+        box.append(element("p",`Name: ${p.metadata[0]?.name}`),element("p",`Committed topics: ${topics.map(f=>`${TOPIC_LABELS.get(f.topic)} (${f.followees.map(id=>managerNames[p.managers.indexOf(id)]??id).join(", ")})`).join("; ")}. Default: ${defaultName}.`));
+      }
       if(cost){
         box.append(element("p",`${formatE8s(cost.total)} ICP estimated total`,"creation-total"),element("p",`${formatE8s(p.stake_e8s)} ICP becomes neuron stake. ${test?"The stake can be withdrawn seven days after you start dissolution.":"Production has a two-year lock."}`),
-          details("Cost details",element("p",`Provisioning conversion ${formatE8s(cost.amount)} ICP. Setup ledger fees ${formatE8s(4n*cost.fee)} ICP. Maximum setup outlay ${formatE8s(cost.maximum)} ICP before your wallet’s transfer fee. Unspent ICP stays in the setup account. Withdrawal account ${r.plan.return_account}.`)),
+          ...(!test&&o.governanceCosts?[element("p",`Setup spends ${formatE8s(cost.amount+4n*cost.fee)} ICP on conversion and setup fees at this quote. Governance proposal costs are separate: up to ${formatE8s(o.governanceCosts.reject_cost_e8s)} ICP for rejected registration and ${formatE8s(o.governanceCosts.neuron_management_fee_per_proposal_e8s)} ICP for rehearsal, charged to the proposing neuron.`)]:[]),
+          details("Cost details",element("p",`Provisioning conversion ${formatE8s(cost.amount)} ICP. Setup ledger fees ${formatE8s(4n*cost.fee)} ICP. Maximum setup outlay ${formatE8s(cost.maximum)} ICP before your wallet’s transfer fee, including ${formatE8s(cost.maximum-cost.total>0n?cost.maximum-cost.total:0n)} ICP in contingency at this quote. Unused setup ICP can be returned to the fixed account, subject to the transfer fee. Converted ICP and controller cycles are not automatically refunded. Withdrawal account ${r.plan.return_account}.`)),
           primary(test?"Approve test setup":"Approve candidate setup",async()=>{approved=true;await c.refresh();await driveSetup();}));
       }else box.append(primary("Refresh setup costs",()=>c.refresh()));
     }else if(step==="Funding"){
@@ -312,6 +320,103 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     if(o.fundingBalance!==undefined)technical.append(element("p",`Setup balance ${formatE8s(o.fundingBalance)} ICP. Fixed return account ${r.plan.return_account}.`));
     return [steps,box,details("Technical details",technical)];
   }
+  function guidedProduction(){
+    const r=c.receipt,p=c.plan,o=c.observed,phase=kind(o.state?.phase);
+    const box=element("section",undefined,"creation-card");
+    const finalised=o.finalised||Boolean(r.sealed_witness&&o.system&&!o.system.moduleHash
+      &&o.system.controllers.length===0&&r.intents.some(i=>i.kind==="ClearControllers"&&i.state==="Confirmed"));
+    const completed=finalised&&kind(o.report?.overall_status)==="Compliant";
+    const codeRemoved=o.system&&!o.system.moduleHash&&r.sealed_witness;
+    const pending=r.intents.find(i=>["Unknown","Prepared"].includes(i.state));
+    const confirm=(label,name,action)=>{
+      const acknowledge=field(label,name,false,"checkbox");
+      box.append(acknowledge.wrap,primary(action.label,()=>action.run(acknowledge.input.checked)));
+    };
+    const latest=kind=>r.intents.findLast(i=>i.kind===kind&&i.state==="Confirmed")?.references.proposal_id;
+    const stage=completed?5:r.sealed_witness||latest("Rehearsal")?4:phase==="AwaitingLock"?2:3;
+    const refresh=()=>c.refresh();
+    const reauthenticate=(label,profile)=>primary(label,async()=>{await c.connect(profile);await refresh();});
+
+    box.append(element("h2",completed?"Your Dendrite is ready":pending&&!c.prepared?"Check an interrupted creation":
+      phase==="AwaitingLock"?"Commit the two-year lock":r.sealed_witness?"Finalise your Dendrite":
+      phase==="Rehearsing"||latest("Rehearsal")?"Verify manager approval":"Register your Dendrite"),
+    element("p",`${p.metadata[0]?.name??"Dendrite"} · Neuron ${r.neuron_id}`));
+    if(completed){
+      const link=element("a","View verified neuron and management");
+      link.href=`#/neuron/${r.neuron_id}`;
+      box.append(element("p","The neuron meets the Dendrite Standard. Its controller canister has no installed code or controllers. Managers can use their existing Governance authority."),link,checkpoint());
+    }else if(finalised){
+      box.append(element("p","Controller removal is irreversible and has been observed. A fresh compliant Standard verdict is still required."),primary("Check Standard verification",refresh));
+    }else if(c.prepared){
+      box.append(exactRequest({guided:true}));
+    }else if(!c.hasCapability("ManageBootstrap")){
+      box.append(reauthenticate("Continue with Internet Identity to verify your controller","ManageBootstrap"));
+    }else if(!codeRemoved&&!o.stopped&&!c.hasCapability("CallBootstrap")){
+      box.append(reauthenticate("Continue with Internet Identity to verify creation progress","CallBootstrap"));
+    }else if(pending){
+      box.append(element("p","Check the original request before continuing. Its outcome must be reconciled before making a replacement request."));
+      if(["Registration","Rehearsal"].includes(pending.kind)){
+        box.append(primary("Check original proposal",async()=>{await c.readOriginalProposalReply();await refresh();}));
+      }else if(["Uninstall","ClearControllers"].includes(pending.kind)){
+        box.append(primary("Check original finalisation action",async()=>{await c.reconcileTeardown();await refresh();}));
+      }
+    }else if(r.sealed_witness){
+      box.append(element("p",`Controller canister ${r.canister_id}`));
+      if(codeRemoved){
+        box.append(element("p","The bootstrap code is gone. Removing all controllers permanently ends your ability to install code, recover the canister or change its settings. The neuron and manager following remain in place."),irreversible({guided:true}));
+      }else if(o.stopped){
+        box.append(element("p","Removing the bootstrap permanently deletes its local creation state. You still control the empty canister until the next, separate approval."),irreversible({guided:true}));
+      }else{
+        box.append(element("p","Readiness was verified. Save the recovery receipt, then stop the controller before reviewing permanent removal of its code."),checkpoint(),primary("Stop controller for final review",()=>c.stop()));
+      }
+    }else if(phase==="AwaitingLock"){
+      box.append(element("p",`This commits ${formatE8s(p.stake_e8s)} ICP to a non-dissolving two-year delay. The delay cannot be shortened. Any later withdrawal requires starting dissolution and waiting the full delay.`));
+      confirm("I approve committing the two-year lock","creation-lock-confirmed",{label:"Commit the two-year lock",run:async confirmed=>{await c.advance({CommitLock:null},{confirmed});await refresh();}});
+    }else if(phase==="AwaitingRegistration"||phase==="Rehearsing"){
+      const registering=phase==="AwaitingRegistration",proposal=latest(registering?"Registration":"Rehearsal");
+      if(!proposal){
+        const authorised=o.preflight?.managers?.filter(m=>m.role!=="No authority")??[];
+        const proposer=field("Proposing neuron ID","creation-proposer",productionProposer||(authorised.length===1?String(authorised[0].id):""));
+        proposer.input.addEventListener("input",()=>productionProposer=proposer.input.value);
+        box.append(element("p",registering?"Submit the reviewed name and metadata to NNS Governance. The proposing neuron must be eligible and cover the current rejection fee.":"Propose a voting-power refresh. A majority of the selected managers must approve it before you can finalise."),
+          proposer.wrap,primary(registering?"Review registration proposal":"Review voting-power rehearsal",()=>c.prepareNnsProposal(registering?"Registration":"Rehearsal",parseNeuronId(proposer.input.value))));
+        if(registering)box.append(details("Use an external proposer",(()=>{
+          const steps=element("div");
+          steps.append(button("Export registration proposal",async()=>download(await c.exportRegistration(),`register-neuron-${r.neuron_id}.json`)),
+            button("Verify external registration",async()=>{await c.advance({BeginRehearsal:null});await refresh();}));
+          return steps;
+        })()));
+      }else{
+        box.append(element("p",`Proposal ${proposal}. ${registering?"Registration requires adoption and execution by NNS Governance.":"The manager majority must approve and execute the voting-power refresh."}`),checkpoint(),
+          element("p","Share the saved proposal file with participating managers. Each manager uses their own Internet Identity and reviews their own vote."));
+        const observed=o.proposal?.id?.[0]?.id?.toString()===proposal?o.proposal:undefined;
+        if(observed)box.append(element("p",({1:"Voting is open.",2:"The proposal was rejected.",3:"Adopted. Waiting for execution.",4:"The proposal executed.",5:"Proposal execution failed."})[observed.status]??"Governance has not returned a recognised proposal status.","status"));
+        box.append(button("Check proposal status",()=>c.inspectProposal(BigInt(proposal))));
+        if(registering){
+          box.append(primary("Verify registration and begin rehearsal",async()=>{await c.advance({BeginRehearsal:null});await refresh();}));
+        }else if(!acknowledgedDefaultIcp(r)){
+          if(o.controllerIcpBalance===undefined)box.append(primary("Review controller balance before finalising",()=>c.reviewDefaultIcp()));
+          else {
+            box.append(element("p",`The controller account has ${formatE8s(o.controllerIcpBalance)} ICP. Finalisation makes this balance and later deposits inaccessible. Stake and unused setup ICP are separate.`));
+            confirm("I accept that controller account funds become inaccessible","creation-default-icp-consent",{label:"Acknowledge controller balance",run:confirmed=>c.acknowledgeDefaultIcp({confirmed})});
+          }
+        }else box.append(primary("Verify manager approval and final readiness",async()=>{await c.seal(BigInt(proposal));await refresh();}));
+      }
+    }else box.append(primary("Check creation progress",refresh));
+    const fee=o.fee??p.icp_fee_e8s;
+    if(!pending&&!c.prepared&&o.fundingBalance>fee){
+      const funds=element("div");
+      funds.append(element("p",`Return ${formatE8s(o.fundingBalance-fee)} ICP to the fixed withdrawal account. The transfer fee is ${formatE8s(fee)} ICP.`),
+        c.hasCapability("FundProvisioning")
+          ?primary("Review return of unused setup ICP",()=>c.prepareReturnIcp())
+          :reauthenticate("Continue with Internet Identity to return unused ICP","FundProvisioning"));
+      box.append(details("Unused setup funds",funds));
+    }
+    box.append(feedback());
+    const technical=element("div");
+    technical.append(checkpoint(),capabilities(),details("Reviewed plan",element("pre",JSON.stringify(planJson(p),null,2))),recovery());
+    return [creationSteps(false,stage),box,details("Technical details",technical)];
+  }
   function checkpointBackup(){
     download(c.export(),`dendrite-creation-${c.receipt.plan.creation_id}.json`);
   }
@@ -329,12 +434,14 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     box.append(feedback(),details("Import a recovery file",importPanel()),details("Vote as an independent manager",teamVotePanel()));
     return box;
   }
-  function exactRequest(){const pending=c.prepared,box=section("Review the exact next request");box.className="creation-review";
-    box.append(element("p",pending.details),element("p",`Destination: ${pending.intent.destination}. Argument SHA-256: ${pending.intent.argument_digest}. Recovery intent: ${pending.intent.id}.`),details("Exact typed request",element("pre",exactValue(pending.args))),checkpoint());
+  function exactRequest({guided=false}={}){const pending=c.prepared,box=section("Review the exact next request");box.className="creation-review";
+    const requestDetails=element("div");
+    requestDetails.append(element("p",pending.details),element("p",`Destination: ${pending.intent.destination}. Argument SHA-256: ${pending.intent.argument_digest}. Recovery intent: ${pending.intent.id}.`),details("Exact typed request",element("pre",exactValue(pending.args))));
+    box.append(guided?details("Request details",requestDetails):requestDetails,checkpoint());
     if(pending.reservationArgs)box.append(element("p","Before this financial call, a bounded ICRC-2 compare-and-set reservation pays the separately reviewed Ledger fee. The exact fixed marker owner, subaccount and below-fee allowance are shown below; this grants no usable spending credential. Only a newly successful reservation permits this browser to dispatch the exact payment; duplicate/lost replies require reconciliation."),details("Exact atomic dispatch reservation",element("pre",exactValue(pending.reservationArgs))));
     const savedCheck=field(" I saved this exact recovery intent before dispatch","creation-intent-saved",false,"checkbox");box.append(savedCheck.wrap);
     if(pending.nnsReview){const pipeline={get state(){return c.prepared?"ready":"outcome-unknown";},submit:async(_review,{confirmed})=>{try{const result=await c.dispatch({saved:savedCheck.input.checked,confirmed});return {proposalId:result.proposal_id,operation:pending.nnsReview.operation};}catch(e){error=String(e?.message??e).slice(0,1500);render(root);throw e;}}};
-      box.append(renderExactNnsReview(pipeline,pending.nnsReview,async()=>{},()=>{}));}
+      box.append(renderExactNnsReview(pipeline,pending.nnsReview,async()=>{},()=>{},{creation:guided}));}
     else {const approve=field(" I reviewed the exact source, destination, amount, fee and irreversible effects","creation-request-confirmed",false,"checkbox");box.append(approve.wrap,button("Sign exact creation request",()=>c.dispatch({saved:savedCheck.input.checked,confirmed:approve.input.checked})));}
     box.append(button("Cancel this unsent review",()=>c.discardPrepared()));return box;}
   function capabilities(){const box=document.createElement("div");box.className="creation-capabilities";
@@ -343,13 +450,13 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
       if(profile!=="FundProvisioning"&&c.observed.system&&c.observed.system.controllers.length===0)continue;
       box.append(c.hasCapability(profile)?element("p",`${profile}: active, short-lived, memory only.`):button(label,()=>c.connect(profile)));}
     box.append(element("p","Management-canister target scoping does not constrain its canister_id, method, amount or settings arguments. Each exact review and the replica's actual controller check are additional safeguards. P can replace C's code while P remains its controller."));return details("Temporary signing capabilities and authority",box);}
-  function irreversible(){if(kind(c.plan.profile)!=="ProductionCandidate")return element("p","Recoverable test profiles cannot enter irreversible finalisation.");
+  function irreversible({guided=false}={}){if(kind(c.plan.profile)!=="ProductionCandidate")return element("p","Recoverable test profiles cannot enter irreversible finalisation.");
     const stage=c.observed.system?.moduleHash?"remove-code":"remove-controllers";if(stage!==confirmationStage){confirmationStage=stage;typedC="";typedT="";riskConfirmed=false;}
     const box=document.createElement("div"),cf=field("Exact controller canister C","confirm-controller",typedC),tf=field("Exact neuron T","confirm-neuron",typedT),confirm=field(" I understand this separate irreversible action and its recovery boundary","creation-risk-confirmed",riskConfirmed,"checkbox");
     cf.input.addEventListener("input",()=>typedC=cf.input.value);tf.input.addEventListener("input",()=>typedT=tf.input.value);confirm.input.addEventListener("change",()=>riskConfirmed=confirm.input.checked);box.append(cf.wrap,tf.wrap,confirm.wrap);
     const params=()=>({typedCanister:typedC,typedNeuron:typedT,confirmed:riskConfirmed});
     if(c.observed.system&&!c.observed.system.moduleHash)box.append(button("Review removal of every controller",()=>c.prepareControllerRemoval(params())));
-    else box.append(button("Verify readiness",()=>c.readiness()),button("Stop and verify quiescence",()=>c.stop()),button("Review removal of bootstrap code",()=>c.prepareUninstall(params())));
+    else box.append(...(guided?[]:[button("Verify readiness",()=>c.readiness()),button("Stop and verify quiescence",()=>c.stop())]),button("Review removal of bootstrap code",()=>c.prepareUninstall(params())));
     return box;}
   function recovery(){const box=section("Interrupted operations and recovery"),block=field("Original ledger block or proposal ID","creation-recovery-reference",proofInput);block.input.addEventListener("input",()=>proofInput=block.input.value);
     box.append(element("p","Keep the original operation identity. Time passing, a lower balance, or a duplicate without a canister ID does not prove success or permit a replacement payment or canister."),block.wrap,
@@ -417,7 +524,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
   }
   function renderContent(container){if(!container)return;root=container;root.replaceChildren();root.className="creation-workflow";root.setAttribute("aria-busy",String(c.busy));
     const resume=route()==="resume",principal=owner(),current=principal??signedIn();
-    if(lookupFor!==current){lookupFor=current;discovery=undefined;catalogue=undefined;savedCreations=undefined;managerId="";teamManagerId="";approved=false;}
+    if(lookupFor!==current){lookupFor=current;voteResult=undefined;productionProposer="";discovery=undefined;catalogue=undefined;savedCreations=undefined;managerId="";teamManagerId="";approved=false;}
     if(signedIn()&&resume&&savedCreations===undefined&&c.savedCreations){
       savedCreations=null;
       void c.savedCreations().then(rows=>{if(lookupFor===current){savedCreations=rows;if(isCurrent())render(root);}},()=>{if(lookupFor===current){savedCreations=[];error="Saved creations are unavailable. You can import a recovery file.";if(isCurrent())render(root);}});
@@ -437,9 +544,12 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     if(c.receipt?.version===3&&!signedIn()){
       root.append(element("p","Sign in as the creator to open this saved creation."));return;
     }
-    if(c.receipt?.version===3&&!editing&&!c.recoveryOnly&&!c.receipt.proposed_plan&&!c.receipt.bootstrap_upgrade
-      &&(kind(c.plan.profile)==="RecoverableTest"||[undefined,"AwaitingStake","Configuring"].includes(kind(c.observed.state?.phase)))
-      &&!c.receipt.sealed_witness){
+    if(c.receipt?.version===3&&!editing&&!c.recoveryOnly&&!c.receipt.proposed_plan&&!c.receipt.bootstrap_upgrade){
+      const phase=kind(c.observed.state?.phase);
+      if(kind(c.plan.profile)==="ProductionCandidate"&&c.receipt.neuron_id
+        &&(c.receipt.sealed_witness||!["AwaitingStake","Configuring"].includes(phase))){
+        root.append(...guidedProduction());return;
+      }
       root.append(...guidedWorkflow());return;
     }
     if(error){const message=element("p",error,"error");message.setAttribute("role","alert");root.append(message);}

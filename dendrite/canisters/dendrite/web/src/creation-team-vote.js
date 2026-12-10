@@ -45,7 +45,7 @@ export function createCreationTeamVote({bindings,getSession,getNnsActor,readSyst
   if(proposal?.id?.[0]?.id!==id||proposal.status!==1||proposal.proposer?.[0]?.id!==reservation.proposer||sha256Hex(IDL.encode([creationArgumentTypes.nns],[reconstructed]))!==intent.argument_digest)throw Error('Open proposal is not the exact certified reservation.');
   const action=proposal.proposal[0].action[0],target=action.RegisterKnownNeuron?.id?.[0]?.id??action.ManageNeuron?.neuron_id_or_subaccount?.[0]?.NeuronId?.id;
   if(target!==BigInt(r.neuron_id)||!(intent.kind==='Registration'?!!action.RegisterKnownNeuron:Object.keys(action.ManageNeuron?.command?.[0]??{}).join(',')==='RefreshVotingPower'))throw Error('Only exact creation registration or benign rehearsal votes are supported.');
-  check();return {actor,check,id,manager,principal:s.principal.toText(),target:r.neuron_id,request:buildDirectManagerOperation(manager,{RegisterVote:{proposal:[{id}],vote:1}})};
+  check();return {actor,check,id,manager,principal:s.principal.toText(),target:r.neuron_id,name:p.metadata[0]?.name,kind:intent.kind,request:buildDirectManagerOperation(manager,{RegisterVote:{proposal:[{id}],vote:1}})};
  }
  return {
   get imported(){return imported;},get prepared(){return prepared;},

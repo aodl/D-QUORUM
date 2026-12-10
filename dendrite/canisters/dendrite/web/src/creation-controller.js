@@ -281,7 +281,7 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
       const cost=q?conversionCost(allocation,q):undefined;
       const terms=q?{stakeE8s:economics.neuron_minimum_stake_e8s,provisionCycles:allocation,provisionE8s:cost.current+(cost.current+19n)/20n}:input;
       check();const next=createCreationPlan({...input,...terms,ledgerFeeE8s:q?.fee??economics.transaction_fee_e8s},getSession().principal,bindings,manifest);if(!recoverableHeadless(next)){const capability=await(await getService()).controller_observation(0n);if(typeof capability?.Err?.InvalidNeuronId!=="string")throw Error("The paired stateless verifier lacks the required controller-history API. Creation is blocked before funding.");}
-      const evidence=await preflight(next);check();plan=next;receipt=newCreationReceipt(plan,{capped});journalRevision=undefined;observed={preflight:evidence,quote:q};prepared=undefined;checkpointCreation(receipt,"Plan",{digest:receipt.plan_digest});});},
+      const evidence=await preflight(next);check();plan=next;receipt=newCreationReceipt(plan,{capped});journalRevision=undefined;observed={preflight:evidence,quote:q,governanceCosts:economics};prepared=undefined;checkpointCreation(receipt,"Plan",{digest:receipt.plan_digest});});},
     async reviewUpdatedCosts(){return run(async check=>{
       identity();
       if(receipt?.version!==3||receipt.canister_id||receipt.intents.length)throw Error("The original spending terms are already bound to an operation. Keep this creation and use its recovery controls.");
@@ -293,7 +293,7 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
       const previous=receipt.plan_digest,checkpoints=receipt.checkpoints;
       plan=next;receipt=newCreationReceipt(plan,{capped:true});receipt.checkpoints=checkpoints;
       checkpointCreation(receipt,"Plan",{previous,digest:receipt.plan_digest});
-      observed={...observed,preflight:evidence,quote:q,minimumChanged:false};
+      observed={...observed,preflight:evidence,quote:q,minimumChanged:false,governanceCosts:economics};
     });},
     async import(json,{recoveryOnly:limited=false,confirmed:approved=false,stored}={}){return run(async check=>{identity({bound:false});if(receipt&&receipt.plan.creation_id!==stored?.id&&receipt.intents.some(i=>["Prepared","Unknown"].includes(i.state)))throw Error("Retain and reconcile the current unresolved creation before importing another.");
       const imported=importCreationReceipt(json,bindings);const originalArtifact=creationArtifact(bytesHex(imported.plan.bootstrap_sha256),currentManifest),upgrade=imported.receipt.bootstrap_upgrade;
@@ -328,6 +328,8 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
       if(receipt.version===3&&!receipt.canister_id&&!receipt.intents.length){
         const economics=await(await getNnsActor()).get_network_economics_parameters();
         observed.minimumChanged=economics.neuron_minimum_stake_e8s!==plan.stake_e8s;
+        observed.governanceCosts=economics;
+        observed.governanceCosts=economics;
       }
       if(capabilities.has("FundProvisioning")){const a=actorFor("FundProvisioning");observed.fundingBalance=await a.ledger.icrc1_balance_of(account());observed.cyclesBalance=await a.cycles.icrc1_balance_of(account());
         if(receipt.version===3&&receipt.canister_id)observed.fee=await a.ledger.icrc1_fee();

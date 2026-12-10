@@ -284,3 +284,51 @@ test('plan review requires no external executable report',()=>{
   f.view.render(f.root);assert.ok(labels(f.root).includes('Review creation plan'));assert.ok(!f.root.textContent.includes('Supported modules'));assert.equal(f.calls.length,0);
  }finally{f.close();}
 });
+
+test("normal v3 production keeps the lock and registration decisions on the guided card", async () => {
+  const f=mount({production:true,phase:"AwaitingLock",hasCapability:()=>true});
+  try {
+    f.c.receipt.version=3;
+    f.view.render(f.root);
+    assert.match(f.root.textContent,/Commit the two-year lock/);
+    assert.ok(!labels(f.root).includes("Advance one reviewed configuration step"));
+    assert.equal(f.calls.length,0);
+    const consent=find(f.root,"creation-lock-confirmed");
+    consent.checked=true;
+    await button(f.root,"Commit the two-year lock").click();
+    assert.deepEqual(f.calls,[{name:"advance",args:[{CommitLock:null},{confirmed:true}]},{name:"refresh",args:[]}]);
+    f.c.observed.state.phase={AwaitingRegistration:null};
+    f.view.render(f.root);
+    find(f.root,"creation-proposer").value="11";
+    await button(f.root,"Review registration proposal").click();
+    assert.deepEqual(f.calls.at(-1),{name:"prepareNnsProposal",args:["Registration",11n]});
+    f.c.receipt.intents=[{kind:"Registration",state:"Confirmed",references:{proposal_id:"17"}}];
+    f.view.render(f.root);
+    await button(f.root,"Check proposal status").click();
+    assert.deepEqual(f.calls.at(-1),{name:"inspectProposal",args:[17n]});
+    await button(f.root,"Verify registration and begin rehearsal").click();
+    assert.deepEqual(f.calls.at(-2),{name:"advance",args:[{BeginRehearsal:null}]});
+  } finally { f.close(); }
+});
+
+test("normal v3 production resumes the original proposal and verifies finished receipt after reload", async () => {
+  const f=mount({production:true,phase:"Rehearsing",hasCapability:()=>true,
+    readOriginalProposalReply:async()=>{}});
+  try {
+    f.c.receipt.version=3;
+    f.c.receipt.intents=[{kind:"Rehearsal",state:"Unknown"}];
+    f.view.render(f.root);
+    assert.ok(button(f.root,"Check original proposal"));
+    assert.ok(!button(f.root,"Review voting-power rehearsal"));
+    f.c.receipt.intents=[{kind:"ClearControllers",state:"Confirmed"}];
+    f.c.receipt.sealed_witness={};
+    f.c.observed={system:{moduleHash:null,controllers:[]},report:{overall_status:{Compliant:null}}};
+    f.view.render(f.root);
+    assert.match(f.root.textContent,/Your Dendrite is ready/);
+    assert.ok(walk(f.root).some(node=>node.href==="#/neuron/600"));
+    f.c.observed.report=undefined;
+    f.view.render(f.root);
+    assert.ok(!f.root.textContent.includes("Your Dendrite is ready"));
+    assert.ok(button(f.root,"Check Standard verification"));
+  } finally { f.close(); }
+});
