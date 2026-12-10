@@ -30,7 +30,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     const limited=field(" Recovery only: I retain sole P control of the approved installed C and need fixed-account recovery of its already claimed public neuron. This resume path offers no provisioning, plan edits or finalisation; P still has normal canister-controller authority.","creation-recovery-only",false,"checkbox");
     file.addEventListener("change",act(async()=>{if(!file.files?.length)return;if(file.files[0].size>524288)throw Error("Receipt exceeds its size bound.");const json=await file.files[0].text();if(limited.input.checked)await c.import(json,{recoveryOnly:true,confirmed:true});else await c.import(json);}));
     box.append(element("p","Use a recovery file from this creation and sign in as its original creator."),file,details("Recovery-only options",limited.wrap));return box;}
-  function teamVotePanel(){if(!c.teamVote)return document.createElement("div");const box=section("Independent manager creation vote"),file=document.createElement("input");file.type="file";file.accept="application/json,.json";file.name="creation-team-receipt";
+  function teamVotePanel(){if(!c.teamVote)return document.createElement("div");const box=element("div"),file=document.createElement("input");file.type="file";file.accept="application/json,.json";file.name="creation-team-receipt";
     file.setAttribute("aria-label","Import creator receipt for a manager vote");
     file.addEventListener("change",act(async()=>{if(!file.files?.length)return;if(file.files[0].size>524288)throw Error("Receipt exceeds its size bound.");voteResult=undefined;await c.teamVote.import(await file.files[0].text());}));
     box.append(element("p","Open the proposal file from the creator, select your manager neuron and review the vote with your own Internet Identity."),file);
@@ -402,8 +402,10 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     }else if(phase==="AwaitingRegistration"||phase==="Rehearsing"){
       const registering=phase==="AwaitingRegistration",proposal=latest(registering?"Registration":"Rehearsal");
       if(!proposal){
-        const authorised=o.preflight?.managers?.filter(m=>m.role!=="No authority")??[];
-        const proposer=field("Proposing neuron ID","creation-proposer",productionProposer||(authorised.length===1?String(authorised[0].id):""));
+        const reviewed=o.preflight?.managers?.filter(m=>m.role!=="No authority").map(m=>({id:String(m.id),name:m.scalar.known_neuron_data?.[0]?.name}));
+        const authorised=reviewed??discovery?.managers?.filter(m=>p.managers.includes(BigInt(m.id)))??[];
+        const suggested=authorised.length===1?authorised[0]:undefined;
+        const proposer=field(suggested?.name?`Proposing neuron ID · ${suggested.name}`:"Proposing neuron ID","creation-proposer",productionProposer||suggested?.id||"");
         proposer.input.addEventListener("input",()=>productionProposer=proposer.input.value);
         box.append(element("p",registering?"Submit the reviewed name and metadata to NNS Governance. The proposing neuron must be eligible and cover the current rejection fee.":"Propose a voting-power refresh. A majority of the selected managers must approve it before you can finalise."),
           proposer.wrap,primary(registering?"Review registration proposal":"Review voting-power rehearsal",()=>c.prepareNnsProposal(registering?"Registration":"Rehearsal",parseNeuronId(proposer.input.value))));
@@ -566,7 +568,9 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
       savedCreations=null;
       void c.savedCreations().then(rows=>{if(lookupFor===current){savedCreations=rows;if(isCurrent())render(root);}},()=>{if(lookupFor===current){savedCreations=[];error="Saved creations are unavailable. You can import a recovery file.";if(isCurrent())render(root);}});
     }
-    if(!resume&&!c.plan&&signedIn()&&discovery===undefined&&c.discoverManagers){
+    const needsManagers=!resume&&!c.plan||c.receipt?.version===3&&kind(c.plan?.profile)==="ProductionCandidate"
+      &&["AwaitingRegistration","Rehearsing"].includes(kind(c.observed.state?.phase));
+    if(needsManagers&&signedIn()&&discovery===undefined&&c.discoverManagers){
       discovery=null;
       void c.discoverManagers().then(result=>{if(lookupFor===current){discovery=result;if(result.complete&&result.managers.length===1&&!idFallback&&!managerId)managerId=result.managers[0].id;if(isCurrent())render(root);}},()=>{if(lookupFor===current){discovery={complete:false};if(isCurrent())render(root);}});
     }
