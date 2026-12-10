@@ -313,10 +313,11 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
       else if(step==="Stopped")box.append(primary("Start the verified controller",()=>c.startInstalled()));
       else if(!working)box.append(primary("Resume setup",async()=>{approved=true;await c.refresh();await driveSetup();}));
     }
+    if(!test)box.append(checkpoint());
     box.append(feedback());
     monitor();
     const technical=element("div");
-    technical.append(checkpoint(),capabilities(),details("Reviewed plan",element("pre",JSON.stringify(planJson(p),null,2))),recovery());
+    technical.append(...(test?[checkpoint()]:[]),capabilities(),details("Reviewed plan",element("pre",JSON.stringify(planJson(p),null,2))),recovery());
     if(o.fundingBalance!==undefined)technical.append(element("p",`Setup balance ${formatE8s(o.fundingBalance)} ICP. Fixed return account ${r.plan.return_account}.`));
     return [steps,box,details("Technical details",technical)];
   }
@@ -334,6 +335,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     };
     const latest=kind=>r.intents.findLast(i=>i.kind===kind&&i.state==="Confirmed")?.references.proposal_id;
     const stage=completed?5:r.sealed_witness||latest("Rehearsal")?4:phase==="AwaitingLock"?2:3;
+    let checkpointVisible=Boolean(c.prepared);
     const refresh=()=>c.refresh();
     const reauthenticate=(label,profile)=>primary(label,async()=>{await c.connect(profile);await refresh();});
 
@@ -344,7 +346,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     if(completed){
       const link=element("a","View verified neuron and management");
       link.href=`#/neuron/${r.neuron_id}`;
-      box.append(element("p","The neuron meets the Dendrite Standard. Its controller canister has no installed code or controllers. Managers can use their existing Governance authority."),link,checkpoint());
+      box.append(element("p","The neuron meets the Dendrite Standard. Its controller canister has no installed code or controllers. Managers can use their existing Governance authority."),link);
     }else if(finalised){
       box.append(element("p","Controller removal is irreversible and has been observed. A fresh compliant Standard verdict is still required."),primary("Check Standard verification",refresh));
     }else if(c.prepared){
@@ -367,6 +369,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
       }else if(o.stopped){
         box.append(element("p","Removing the bootstrap permanently deletes its local creation state. You still control the empty canister until the next, separate approval."),irreversible({guided:true}));
       }else{
+        checkpointVisible=true;
         box.append(element("p","Readiness was verified. Save the recovery receipt, then stop the controller before reviewing permanent removal of its code."),checkpoint(),primary("Stop controller for final review",()=>c.stop()));
       }
     }else if(phase==="AwaitingLock"){
@@ -387,7 +390,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
           return steps;
         })()));
       }else{
-        box.append(element("p",`Proposal ${proposal}. ${registering?"Registration requires adoption and execution by NNS Governance.":"The manager majority must approve and execute the voting-power refresh."}`),checkpoint(),
+        box.append(element("p",`Proposal ${proposal}. ${registering?"Registration requires adoption and execution by NNS Governance.":"The manager majority must approve and execute the voting-power refresh."}`),
           element("p","Share the saved proposal file with participating managers. Each manager uses their own Internet Identity and reviews their own vote."));
         const observed=o.proposal?.id?.[0]?.id?.toString()===proposal?o.proposal:undefined;
         if(observed)box.append(element("p",({1:"Voting is open.",2:"The proposal was rejected.",3:"Adopted. Waiting for execution.",4:"The proposal executed.",5:"Proposal execution failed."})[observed.status]??"Governance has not returned a recognised proposal status.","status"));
@@ -412,9 +415,10 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
           :reauthenticate("Continue with Internet Identity to return unused ICP","FundProvisioning"));
       box.append(details("Unused setup funds",funds));
     }
+    if(!checkpointVisible)box.append(checkpoint());
     box.append(feedback());
     const technical=element("div");
-    technical.append(checkpoint(),capabilities(),details("Reviewed plan",element("pre",JSON.stringify(planJson(p),null,2))),recovery());
+    technical.append(capabilities(),details("Reviewed plan",element("pre",JSON.stringify(planJson(p),null,2))),recovery());
     return [creationSteps(false,stage),box,details("Technical details",technical)];
   }
   function checkpointBackup(){
