@@ -484,14 +484,13 @@ pub fn coordinate(
             "RecoverableTest"
         }
     );
-    assert_eq!(
-        plan["version"],
-        if v3 || scenario == "creation-guided" {
-            3
-        } else {
-            2
-        }
-    );
+    let expected_version = match scenario {
+        "creation-production-v3" | "creation-guided" => 3,
+        "creation-production" => 2,
+        "creation-recoverable" => 1,
+        _ => unreachable!("unexpected creation scenario"),
+    };
+    assert_eq!(plan["version"], expected_version);
     if v3 {
         assert!(plan["intents"].as_array().unwrap().is_empty());
         assert!(plan["canister_id"].is_null() && plan["neuron_id"].is_null());
