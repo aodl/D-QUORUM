@@ -85,11 +85,19 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
       const selectable=[...names].map(([id,name])=>[id,`${name} · ${id}`]);
       form.append(selectField("Add a known manager","production-manager",[["","Choose a manager"],...selectable.filter(([id])=>!productionManagers.includes(id))],"",value=>{if(value&&productionManagers.length<15)productionManagers.push(value);}));
       const manual=field("Manager neuron ID","production-manager-id");
-      form.append(manual.wrap,button("Add manager by ID",()=>{if(!/^[1-9][0-9]{0,19}$/.test(manual.input.value))throw Error("Enter a canonical manager neuron ID.");if(!productionManagers.includes(manual.input.value)&&productionManagers.length<15)productionManagers.push(manual.input.value);}));
-      const selected=element("ul");
+      const byId=element("div");
+      byId.append(manual.wrap,button("Add manager by ID",()=>{
+        const id=String(parseNeuronId(manual.input.value));
+        if(!productionManagers.includes(id)&&productionManagers.length<15)productionManagers.push(id);
+      }));
+      form.append(details("Enter a manager ID",byId));
+      const selected=element("ul",undefined,"creation-manager-list");
       for(const id of productionManagers){
-        const item=element("li",names.get(id)??id);
-        item.append(button(`Remove ${names.get(id)??id}`,()=>{productionManagers=productionManagers.filter(m=>m!==id);for(const topic of productionTopics)productionDelegates[topic]=(productionDelegates[topic]??[]).filter(m=>m!==id);}));
+        const name=names.get(id)??id;
+        const item=element("li");
+        const remove=button("Remove",()=>{productionManagers=productionManagers.filter(m=>m!==id);for(const topic of productionTopics)productionDelegates[topic]=(productionDelegates[topic]??[]).filter(m=>m!==id);});
+        remove.setAttribute("aria-label",`Remove ${name}`);
+        item.append(element("span",name),remove);
         selected.append(item);
       }
       if(productionManagers.length)form.append(selected);
