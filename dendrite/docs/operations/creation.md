@@ -147,6 +147,15 @@ result. Governance starts the neuron with a seven-day lock. At Ready, use the
 recovery controls to start dissolution and later withdraw the stake. Finalisation
 is reserved for production candidates.
 
+A production candidate follows **Set up → Review → Create → Register →
+Finalise → Ready**. Setup review shows the named managers, committed topics,
+default following and registration name. The two-year lock is separately
+confirmed after initial configuration. Registration awaits NNS execution, then
+a separately reviewed rehearsal requires a majority of the selected managers.
+An interrupted setup payment or proposal is checked against its original
+request before the workflow continues. Technical details contain the exact
+request and recovery controls.
+
 A production candidate uses the shared Standard: 5–15 distinct known public
 managers, valid topic delegates/defaults, all required following, public visibility,
 zero target hotkeys, `not_for_profit=false`, positive stake, the exact
@@ -388,6 +397,10 @@ name collision, unavailable status or adopted-but-unexecuted status are not succ
 Final readiness also checks the registered committed-topic variants against the
 reviewed plan; changed, duplicate, unknown or unavailable topic metadata blocks it.
 Browsing or finishing configuration submits no proposal automatically.
+Registration rejection exposure is charged to its proposing neuron and the
+Neuron Management rehearsal fee is charged on submission. Neither comes from
+the setup wallet transfer. Review both current charges before funding setup,
+then recheck each exact current amount and authority at proposal submission.
 
 Next, managers demonstrate an executed benign refresh proposal for exact T. The
 application verifies the target/action, execution, current electorate and actual
