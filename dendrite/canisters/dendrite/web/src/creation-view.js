@@ -326,7 +326,8 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     const box=element("section",undefined,"creation-card");
     const finalised=o.finalised||Boolean(r.sealed_witness&&o.system&&!o.system.moduleHash
       &&o.system.controllers.length===0&&r.intents.some(i=>i.kind==="ClearControllers"&&i.state==="Confirmed"));
-    const completed=finalised&&kind(o.report?.overall_status)==="Compliant";
+    const verdict=kind(o.report?.overall_status);
+    const completed=finalised&&verdict==="Compliant";
     const codeRemoved=o.system&&!o.system.moduleHash&&r.sealed_witness;
     const pending=r.intents.find(i=>["Unknown","Prepared"].includes(i.state));
     const confirm=(label,name,action)=>{
@@ -339,7 +340,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     const refresh=()=>c.refresh();
     const reauthenticate=(label,profile)=>primary(label,async()=>{await c.connect(profile);await refresh();});
 
-    box.append(element("h2",completed?"Your Dendrite is ready":pending&&!c.prepared?"Check an interrupted creation":
+    box.append(element("h2",completed?"Your Dendrite is ready":finalised?"Controller removed":pending&&!c.prepared?"Check an interrupted creation":
       phase==="AwaitingLock"?"Commit the two-year lock":r.sealed_witness?"Finalise your Dendrite":
       phase==="Rehearsing"||latest("Rehearsal")?"Verify manager approval":"Register your Dendrite"),
     element("p",`${p.metadata[0]?.name??"Dendrite"} · Neuron ${r.neuron_id}`));
@@ -348,7 +349,11 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
       link.href=`#/neuron/${r.neuron_id}`;
       box.append(element("p","The neuron meets the Dendrite Standard. Its controller canister has no installed code or controllers. Managers can use their existing Governance authority."),link);
     }else if(finalised){
-      box.append(element("p","Controller removal is irreversible and has been observed. A fresh compliant Standard verdict is still required."),primary("Check Standard verification",refresh));
+      const link=element("a","View neuron and Standard report");
+      link.href=`#/neuron/${r.neuron_id}`;
+      const status={NonCompliant:"The latest Standard check found unmet requirements.",Indeterminate:"The latest Standard check could not establish compliance.",StandardUpdateRequired:"The latest Standard check requires an updated Standard."};
+      box.append(element("p",`Controller removal is permanent. ${status[verdict]??"A fresh Standard check is still required."}`),
+        link,primary("Check Standard verification",refresh));
     }else if(c.prepared){
       box.append(exactRequest({guided:true}));
     }else if(!c.hasCapability("ManageBootstrap")){
