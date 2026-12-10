@@ -23,18 +23,28 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
  async function press(label){
   console.error(JSON.stringify({phase:'creation action',label}));
   await page.bringToFront();
-  await page.waitForFunction(label=>{
-   const button=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label);
-   if(!button)return false;
-   // The historical and production lanes deliberately use technical reviews.
-   for(let section=button.parentElement;section;section=section.parentElement){
-    if(section.tagName==='DETAILS'&&!section.open)section.querySelector('summary')?.click();
-   }
-   return button.getClientRects().length>0;
-  },{},label);
-  // Journal readback can replace the controls during the transition to My
-  // creations. The locator resolves the current visible button at click time.
-  await exactControl(page,'button',label).click();
+  for(let attempt=0;attempt<5;attempt++){
+   const selected=await page.waitForFunction((label,disclose)=>{
+    for(const button of document.querySelectorAll('button')){
+     if(button.textContent.trim()!==label||button.disabled)continue;
+     // The historical lanes deliberately exercise technical recovery actions.
+     if(disclose)for(let parent=button.parentElement;parent;parent=parent.parentElement){
+      if(parent.tagName==='DETAILS'&&!parent.open)parent.querySelector('summary')?.click();
+     }
+     if(button.isConnected&&button.checkVisibility())return button;
+    }
+    return false;
+   },{timeout:180000},label,!v3);
+   try{
+    await selected.asElement().click();
+    return;
+   }catch(error){
+    // Puppeteer raises this before sending mouse input. A fresh rendering must
+    // be selected; an action with an uncertain effect must never be clicked twice.
+    if(error.message!=='Node is detached from document')throw error;
+   }finally{await selected.dispose();}
+  }
+  throw Error(`Creation action kept moving before input: ${label}`);
  }
  async function openDisclosure(label){
   await page.waitForFunction(()=>{
@@ -142,10 +152,7 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   return;
  }
  if(v3){
-  const visible=async label=>{
-   console.error(JSON.stringify({phase:'normal v3 action',label}));
-   await exactControl(page,'button',label).click();
-  };
+  const visible=press;
   const screen=async(stage)=>{
    await page.$$eval('details[open] > summary',summaries=>{
     summaries.find(s=>s.textContent==='Technical details')?.click();
