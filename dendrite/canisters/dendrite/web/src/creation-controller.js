@@ -329,7 +329,6 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
         const economics=await(await getNnsActor()).get_network_economics_parameters();
         observed.minimumChanged=economics.neuron_minimum_stake_e8s!==plan.stake_e8s;
         observed.governanceCosts=economics;
-        observed.governanceCosts=economics;
       }
       if(capabilities.has("FundProvisioning")){const a=actorFor("FundProvisioning");observed.fundingBalance=await a.ledger.icrc1_balance_of(account());observed.cyclesBalance=await a.cycles.icrc1_balance_of(account());
         if(receipt.version===3&&receipt.canister_id)observed.fee=await a.ledger.icrc1_fee();

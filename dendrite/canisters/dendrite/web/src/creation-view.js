@@ -371,6 +371,9 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
         primary("Check original finalisation action",async()=>{await c.reconcileTeardown();await refresh();}));
     }else if(!c.hasCapability("ManageBootstrap")){
       box.append(reauthenticate("Continue with Internet Identity to verify your controller","ManageBootstrap"));
+    }else if(!o.system){
+      if(c.busy)box.append(element("p","Checking controller status…","status"));
+      else box.append(primary("Check controller status",refresh));
     }else if(!codeRemoved&&!o.stopped&&!c.hasCapability("CallBootstrap")){
       box.append(reauthenticate("Continue with Internet Identity to verify creation progress","CallBootstrap"));
     }else if(pending){

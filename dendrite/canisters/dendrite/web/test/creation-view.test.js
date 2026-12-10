@@ -363,6 +363,12 @@ test("guided v3 finalisation prompts for fresh authority and keeps both irrevers
     await button(f.root,"Continue with Internet Identity to verify your controller").click();
     assert.deepEqual(f.calls[0],{name:"connect",args:["ManageBootstrap"]});
     f.c.hasCapability=kind=>kind==="ManageBootstrap";
+    const installed=f.c.observed.system;
+    f.c.observed.system=undefined;
+    f.view.render(f.root);
+    assert.ok(button(f.root,"Check controller status"));
+    assert.ok(!button(f.root,"Continue with Internet Identity to verify creation progress"));
+    f.c.observed.system=installed;
     f.view.render(f.root);
     await button(f.root,"Continue with Internet Identity to verify creation progress").click();
     assert.deepEqual(f.calls.at(-2),{name:"connect",args:["CallBootstrap"]});

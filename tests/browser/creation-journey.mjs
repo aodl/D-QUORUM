@@ -168,7 +168,15 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   const current=(name)=>page.waitForSelector(`[name="${name}"]`,{visible:true});
   const owner=async()=>{
    for(const label of ['Continue with Internet Identity to verify your controller','Continue with Internet Identity to verify creation progress']){
-    if(await page.$$eval('button',(nodes,label)=>nodes.some(b=>b.textContent===label&&b.getClientRects().length),label))await reauthenticate(label);
+    const ready=await page.waitForFunction(label=>{
+     const root=document.querySelector('.creation-workflow');
+     if(root?.getAttribute('aria-busy')!=='false'||!root.querySelector('.creation-card h2'))return false;
+     const buttons=[...root.querySelectorAll('button')].filter(b=>!b.disabled&&b.checkVisibility());
+     if(buttons.some(b=>b.textContent==='Check controller status'))return false;
+     return {prompt:buttons.some(b=>b.textContent===label)};
+    },{timeout:180000},label);
+    try{if((await ready.jsonValue()).prompt)await reauthenticate(label);}
+    finally{await ready.dispose();}
    }
   };
   const reopen=async(saved)=>{
@@ -284,7 +292,8 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   await reauthenticate('Sign in with Internet Identity');
   await openDisclosure('Import a recovery file');
   await (await current('creation-receipt')).uploadFile(saved.file);
-  await idle();await owner();
+  await heading('Finalise your Dendrite');await idle();await owner();
+  await page.waitForFunction(()=>document.body.innerText.includes('The bootstrap code is gone.'));
   const restored=await save();
   if(restored.value.plan.creation_id!==saved.value.plan.creation_id||restored.value.canister_id!==c||restored.value.neuron_id!==t||!restored.value.sealed_witness)throw Error('Portable receipt changed the sealed creation');
   const restoredCreator=page;
