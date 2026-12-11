@@ -43,7 +43,9 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     const limited=field(" Recovery only: I am the original creator and still solely control the verified canister. I need to recover funds from its already claimed public neuron to the original fixed account. This route cannot provision, change the plan or finalise. My normal controller authority remains.","creation-recovery-only",false,"checkbox");
     file.addEventListener("change",act(async()=>{if(!file.files?.length)return;if(file.files[0].size>524288)throw Error("Receipt exceeds its size bound.");const json=await file.files[0].text();if(limited.input.checked)await c.import(json,{recoveryOnly:true,confirmed:true});else await c.import(json);}));
     box.append(element("p","Use a recovery file from this creation and sign in as its original creator."),file,details("Recovery-only options",limited.wrap));return box;}
-  function teamVotePanel(){if(!c.teamVote)return document.createElement("div");const box=element("div"),file=document.createElement("input");file.type="file";file.accept="application/json,.json";file.name="creation-team-receipt";
+  function teamVotePanel(){const box=element("div");if(!c.teamVote)return box;
+    if(!signedIn()){box.append(element("p","Sign in above with your own Internet Identity to open the creator’s proposal file and review your vote."));return box;}
+    const file=document.createElement("input");file.type="file";file.accept="application/json,.json";file.name="creation-team-receipt";
     file.setAttribute("aria-label","Import creator receipt for a manager vote");
     file.addEventListener("change",act(async()=>{if(!file.files?.length)return;if(file.files[0].size>524288)throw Error("Receipt exceeds its size bound.");voteResult=undefined;await c.teamVote.import(await file.files[0].text());}));
     box.append(element("p","Open the proposal file from the creator, select your manager neuron and review the vote with your own Internet Identity."),file);

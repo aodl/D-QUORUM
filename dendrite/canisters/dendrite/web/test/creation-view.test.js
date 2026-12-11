@@ -177,6 +177,14 @@ test("an independent manager keeps the entered neuron ID through a rerender",asy
   assert.deepEqual(votes,[9007199254740993n]);
  }finally{f.close();}
 });
+test("independent manager file import requires a signed-in account before presenting the control",()=>{
+ const f=mount({planless:true,authenticated:false,teamVote:{imported:true}});
+ try{
+  assert.match(f.root.textContent,/Sign in above with your own Internet Identity/);
+  assert.equal(find(f.root,"creation-team-receipt"),undefined);
+  assert.equal(find(f.root,"creation-team-manager"),undefined);
+ }finally{f.close();}
+});
 test("old receipt and absent code cannot expose a reinstall action",()=>{
  const f=mount();try{f.c.observed={system:{controllers:[owner]},management:{version:3n}};f.view.render(f.root);assert.match(f.root.textContent,/provenance required/);assert.ok(!labels(f.root).some(s=>/Install/.test(s)));
   f.c.receipt.neuron_id=null;f.c.observed.management.version=0n;f.view.render(f.root);assert.ok(button(f.root,"Install the pinned bootstrap (install only)"));

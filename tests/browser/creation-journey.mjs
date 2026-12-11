@@ -204,10 +204,24 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
    if(observeReadiness)await page.evaluate(async()=>{globalThis.fixtureMutationFault=await import('/generated/mutation-fault-probe.js');});
    await reauthenticate('Sign in with Internet Identity');await resume(saved);await owner();
   };
+  const ensureManagerSession=async participant=>{
+   const signIn='Sign in with Internet Identity';
+   const state=await page.waitForFunction(label=>{
+    const principal=document.querySelector('.dendrite-principal');
+    if(principal)return {principal:principal.title};
+    return [...document.querySelectorAll('button')].some(button=>button.textContent.trim()===label&&!button.disabled)
+     ?{signIn:true}:false;
+   },{timeout:90000},signIn);
+   try{
+    const account=await state.jsonValue();
+    if(account.signIn)await reauthenticate(signIn,participant);
+    else if(account.principal!==participant.principal)throw Error('Manager browser is signed in to the wrong account');
+   }finally{await state.dispose();}
+  };
   const managerVote=async(manager,receipt)=>{
    const original=page,participant=participants[fixture.managers.indexOf(manager)];page=participant.page;
    try{
-    await page.bringToFront();await page.evaluate(()=>location.hash='#/resume');
+    await page.bringToFront();await page.evaluate(()=>location.hash='#/resume');await ensureManagerSession(participant);
     await openDisclosure('Vote as an independent manager');
     await (await current('creation-team-receipt')).uploadFile(receipt.file);
     await idle();await fill('creation-team-manager',String(manager));
@@ -358,7 +372,7 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   await page.waitForFunction(()=>/Proposal ID: \d+/.test(document.body.innerText),{timeout:90000});
   const post=await page.$eval('body',el=>/Proposal ID: (\d+)/.exec(el.innerText)[1]);
   for(const manager of fixture.managers.slice(1,3)){
-   page=participants[fixture.managers.indexOf(manager)].page;await page.bringToFront();
+   const participant=participants[fixture.managers.indexOf(manager)];page=participant.page;await page.bringToFront();await ensureManagerSession(participant);
    await page.evaluate(t=>location.hash=`#/neuron/${t}`,t);
    await page.waitForSelector('.control-panel select',{timeout:90000});
    await page.select('.control-panel select',String(manager));await fill('management-proposal',post);await visible('Review manager vote');await page.waitForSelector('.transaction-review');await page.click('[name=confirmation]');await visible('Submit exact reviewed request');
