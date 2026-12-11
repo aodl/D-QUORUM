@@ -172,7 +172,15 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
         form.append(group);
       }
       form.append(selectField("Default for other topics","defaultNeuronId",[["2947465672511369","Alpha vote"],["18363645821499695760","Omega vote"],["18422777432977120264","Omega reject"]],draft.defaultNeuronId,value=>{draft.defaultNeuronId=value;}));
-      form.append(element("p","Other topics use the single selected neuron as their followee. Alpha-vote, Omega-vote and Omega-reject are separate registered neurons."));
+      const descriptions={
+        "2947465672511369":"Alpha-vote follows D-QUORUM and is registered to vote Reject late in the voting period if it has yet to vote.",
+        "18363645821499695760":"Omega-vote is registered to copy D-QUORUM’s vote late in the voting period.",
+        "18422777432977120264":"Omega-reject is registered to vote Reject late in the voting period.",
+      };
+      const followingHelp=element("div");
+      followingHelp.append(element("p","Each uncommitted topic follows the single neuron you select."),
+        element("p",descriptions[draft.defaultNeuronId]));
+      form.append(details("How the default followees vote",followingHelp));
       for(const [label,name,hint] of [["Known neuron name","name","Required. Up to 200 UTF-8 bytes."],["Description (optional)","description","Up to 3,000 UTF-8 bytes."],["Links (optional)","links","Up to 10 HTTPS links, comma separated. Each can use up to 100 UTF-8 bytes."]]){
         const f=field(label,name,draft[name]);
         if(name==="description"){
