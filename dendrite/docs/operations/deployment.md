@@ -15,12 +15,10 @@ tracked mapping, a production controller identity selected in `icp-cli`, adequat
 cycles, Docker daemon/buildx access, and all automated gates. `codex_local` is
 local-only and must never be the production identity.
 
-The operator explicitly authorised exceptions to that lifecycle-client and identity
-policy for the November 8 and November 13 upgrades recorded in the
-[production record](production-record.md). The November 13 experimental creation
-release used `dfx 0.31.0` and `DFX_IDENTITY=codex_local` only after its current
-principal was confirmed in the live controller list. No identity material was
-exported and no controller was changed.
+The [production record](production-record.md) includes individually authorised
+exceptions to the lifecycle client and identity policy. Each exception was scoped
+to its named release. A separate upgrade requires its own controller-authority
+check and approval of any identity or tooling exception.
 
 Ordinary browser analysis uses the configured API host anonymously for fixed Governance
 queries and certified system-state reads for only the controller principal returned by

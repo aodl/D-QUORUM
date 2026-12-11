@@ -5,6 +5,25 @@
 Only an operator-supplied real deployment result may change this into completed
 evidence. Never include private identity or authentication material.
 
+## Guided production v3 upgrade — 2026-12-11
+
+The canonical deployment at [the Dendrite application](https://hp4av-oiaaa-aaaar-qcaha-cai.icp0.io/)
+uses [source revision `187a491`](https://github.com/aodl/D-QUORUM/tree/187a491c0b39a0aec9edccd034beaa2cb3172eb9/dendrite)
+and [hosted qualification 48653929425](https://github.com/aodl/D-QUORUM/actions/runs/48653929425).
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed raw Dendrite Wasm | `a9820ce54f360577d89f38aa48116a9a9b8fd0914ab3036687f33e280b59e3e3` |
+| Served frontend asset manifest | `0b4f2dab3e428b9cfa09711b59c404e6de84568291410cded44f5e9187565753` |
+| Served bootstrap Wasm | `1c549d159f28a9bc124d09aa7191c4150ceb221cc3e47c98e17f24f0488f9afa` |
+
+The operator recorded the predecessor snapshot
+`0000000000000000000000000230100e0101` for canister
+`hp4av-oiaaa-aaaar-qcaha-cai` before upgrading. The separately approved identity
+exception applied to this deployment only. The December 11 UX review observed
+genuine Internet Identity sign-in and authenticated production setup on this
+canonical origin. Funding, registration and finalisation were outside the review.
+
 ## Experimental stable-interface creation upgrade — 2026-11-20
 
 **DEPLOYED — exact qualified canonical bytes, certified frontend/bootstrap and

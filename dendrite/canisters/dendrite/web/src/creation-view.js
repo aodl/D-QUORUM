@@ -18,11 +18,23 @@ const ids=text=>text.split(",").map(s=>s.trim()).filter(Boolean);
 export function createCreationView({controller,copyText=()=>{},signedIn=()=>false,route=()=>"create",isCurrent=()=>true,owner=()=>undefined}){
   let root,error,copied,voteResult,productionProposer="",proofInput="",typedC="",typedT="",riskConfirmed=false,confirmationStage,editing=false;
   let discovery,catalogue,managerId="",teamManagerId="",idFallback=false,savedCreations,lookupFor,approved=false,working=false,progress,poll;
-  let productionManagers=[],productionTopics=[],productionDelegates={},managerSearch="",reviewFailed=false,setupIssues=[],managerEvidence;
+  let productionManagers=[],productionTopics=[],productionDelegates={},managerSearch="",reviewFailed=false,setupIssues=[],managerEvidence,draftOwner;
   const openDetails=new Set();
   const draft={profile:"",managers:"",stakeIcp:"2",provisionIcp:"1",provisionCycles:"2000000000000",committedTopics:"4",delegates:"",defaultNeuronId:"18422777432977120264",name:"",description:"",links:"",returnAccount:""};
+  const emptyDraft={...draft};
   const c=controller;
-  const act=operation=>async()=>{error=undefined;try{await operation();}catch(e){error=String(e?.message??e).replace(/Consent to (FundProvisioning|ManageBootstrap|CallBootstrap) first\./,"Continue with Internet Identity to authorise setup.").slice(0,1500);}render(root);if(error||setupIssues.length)root.querySelector?.('[role="alert"]')?.focus();};
+  const act=operation=>async()=>{
+    const principal=owner();
+    error=undefined;
+    try{await operation();}
+    catch(cause){
+      if(owner()===principal)error=String(cause?.message??cause)
+        .replace(/Consent to (FundProvisioning|ManageBootstrap|CallBootstrap) first\./,"Continue with Internet Identity to authorise setup.").slice(0,1500);
+    }
+    if(!isCurrent()||owner()!==principal)return;
+    render(root);
+    if(error||setupIssues.length)root.querySelector?.('[role="alert"]')?.focus();
+  };
   function button(label,operation){const b=element("button",label);b.type="button";b.disabled=c.busy;b.addEventListener("click",act(operation));return b;}
   function checkpoint(){return button("Save creation receipt",()=>{download(c.export(),`dendrite-creation-${c.receipt.plan.creation_id}.json`);});}
   function copyValue(label,value){const box=element("div",undefined,"creation-account");box.append(element("p",label),element("code",value),button(`Copy ${label}`,async()=>{await copyText(value);copied=label;}));return box;}
@@ -605,7 +617,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     if(c.observed.proposal)box.append(details("Observed proposal (read only)",element("pre",exactValue(c.observed.proposal))));
     return details("Recovery and remaining balances",box);}
   function limitedRecovery(){const box=section("Recovery only — P still controls C"),s=c.observed.state,unknown=c.receipt.intents.find(i=>["Unknown","Prepared"].includes(i.state));
-    box.append(element("p","Historical creation proof is not being used as authority. Every recovery write requires fresh approved code, sole P control, the replicated original plan and the public Governance C/T/account binding. Provisioning, configuration, plan edits, registration and finalisation are unavailable. Locked stake still waits its actual dissolve period."));
+    box.append(element("p","Recovery checks the approved code currently installed, the original creator’s sole controller authority, the stored plan and the public Governance binding to the same neuron and stake account. This route supports recovery only. It cannot provision, configure, change the plan, register or finalise. Stake can be withdrawn after Governance reports that it has unlocked."));
     if(c.observed.stopped)box.append(button("Start the verified installed bootstrap",()=>c.startInstalled()));
     else if(!c.observed.recoveryBound)box.append(element("p","Consent to controller management and the exact bootstrap capability, then refresh to verify the current on-chain recovery binding before any monetary action."));
     else if(kind(s?.phase)==="Sealed"){const consent=field(" I consent to the approved same-code unseal upgrade and invalidation of old readiness","creation-unseal-consent",false,"checkbox");box.append(checkpoint(),consent.wrap,button("Restore the recoverable configuration path",()=>c.unseal({confirmed:consent.input.checked})));}
@@ -648,7 +660,16 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
   }
   function renderContent(container){if(!container)return;root=container;root.replaceChildren();root.className="creation-workflow";root.setAttribute("aria-busy",String(c.busy));
     const resume=route()==="resume",principal=owner(),current=principal??signedIn();
-    if(lookupFor!==current){lookupFor=current;voteResult=undefined;productionProposer="";discovery=undefined;catalogue=undefined;savedCreations=undefined;managerId="";teamManagerId="";productionManagers=[];productionTopics=[];productionDelegates={};managerSearch="";reviewFailed=false;setupIssues=[];managerEvidence=undefined;approved=false;}
+    if(principal&&draftOwner&&principal!==draftOwner){
+      Object.assign(draft,emptyDraft);
+      managerId="";teamManagerId="";productionManagers=[];productionTopics=[];productionDelegates={};
+      managerSearch="";reviewFailed=false;setupIssues=[];idFallback=false;error=undefined;copied=undefined;
+    }
+    if(principal)draftOwner=principal;
+    if(lookupFor!==current){
+      lookupFor=current;voteResult=undefined;productionProposer="";discovery=undefined;catalogue=undefined;
+      savedCreations=undefined;managerEvidence=undefined;approved=false;
+    }
     if(signedIn()&&resume&&savedCreations===undefined&&c.savedCreations){
       savedCreations=null;
       void c.savedCreations().then(rows=>{if(lookupFor===current){savedCreations=rows;if(isCurrent())render(root);}},()=>{if(lookupFor===current){savedCreations=[];error="Saved creations are unavailable. You can import a recovery file.";if(isCurrent())render(root);}});

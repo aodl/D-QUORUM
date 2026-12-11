@@ -308,8 +308,8 @@ export function createApplication({
     });
     const signOut = element("button", "Sign out");
     signOut.addEventListener("click", async () => {
-      if (transactionPipeline.state === "in-flight") {
-        recoverableAuthenticationError = "Sign-out is unavailable while an NNS transaction is in flight. Wait for its outcome.";
+      if (transactionPipeline.state === "in-flight" || creationController?.busy) {
+        recoverableAuthenticationError = "Wait for the current operation to finish before signing out.";
         renderCurrent();
         return;
       }
