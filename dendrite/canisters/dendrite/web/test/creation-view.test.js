@@ -199,7 +199,7 @@ test("recovery-only import requires its explicit checkbox and limits visible act
   assert.match(production.root.textContent,/Consent to controller management and the exact bootstrap capability/);
   assert.ok(!button(production.root,'Start reviewed recovery dissolution'));
   production.c.observed.recoveryBound=true;production.view.render(production.root);
-  assert.match(production.root.textContent,/Recovery only — P still controls C/);
+  assert.match(production.root.textContent,/Recover funds from an existing creation/);
   assert.ok(!labels(production.root).some(s=>/removal of|seal finalisation|registration proposal|provisioning request|Commit the reviewed lock|Advance one reviewed/.test(s)));
   find(production.root,'creation-unseal-consent').checked=true;await button(production.root,'Restore the recoverable configuration path').click();assert.deepEqual(production.calls.at(-1),{name:'unseal',args:[{confirmed:true}]});
   production.c.observed.state.phase={Recovering:null};production.view.render(production.root);find(production.root,'creation-dissolution-consent').checked=true;await button(production.root,'Start reviewed recovery dissolution').click();assert.deepEqual(production.calls.at(-1),{name:'advance',args:[{StartDissolving:null},{confirmed:true}]});

@@ -518,9 +518,9 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   await reauthenticate('Sign in with Internet Identity');
   for(const label of ['Import a recovery file','Recovery-only options'])await openDisclosure(label);
   await page.click('[name=creation-recovery-only]');await(await page.$('[name=creation-receipt]')).uploadFile(recoveryFile);
-  await page.waitForFunction(canister=>{const root=document.querySelector('.creation-workflow');return root?.getAttribute('aria-busy')==='false'&&(root.querySelector('[role=alert]')||root.innerText.includes('Recovery only — P still controls C')&&root.innerText.includes(`Controller C: ${canister}`));},{timeout:90000},recoveryValue.canister_id);
+  await page.waitForFunction(canister=>{const root=document.querySelector('.creation-workflow');return root?.getAttribute('aria-busy')==='false'&&(root.querySelector('[role=alert]')||root.innerText.includes('Recover funds from an existing creation')&&root.innerText.includes(`Controller C: ${canister}`));},{timeout:90000},recoveryValue.canister_id);
   await idle();await capabilities();await refresh();
-  if(!await page.$eval('.creation-workflow',el=>el.innerText.includes('Recovery only — P still controls C')))throw Error('Explicit current-binding recovery mode was not established');
+  if(!await page.$eval('.creation-workflow',el=>el.innerText.includes('Recover funds from an existing creation')))throw Error('Explicit current-binding recovery mode was not established');
   await page.click('[name=creation-dissolution-consent]');await press('Start reviewed recovery dissolution');await idle();await writeEvidence(`${directory}/creation-dissolving.json`,JSON.stringify((await save()).value));
   await press('Review return of leftover workflow ICP');await idle();await signPrepared();saved=await save();
   const returned=saved.value.intents.findLast(i=>i.kind==='ReturnIcp');if(returned?.state!=='Confirmed')throw Error('Unused workflow ICP return was not confirmed');
