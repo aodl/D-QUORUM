@@ -433,15 +433,20 @@ table { width: 100%; border-collapse: collapse; }
 .section-important { border-top-color: var(--warning); }
 .empty-state { margin: var(--space-3) 0 0; color: var(--text-muted); }
 .topic-warning { margin: var(--space-2) 0; color: var(--text-muted); font-size: .86rem; }
-/* Existing transaction/authentication surfaces retain explicit containment. */
+.manager-authority-table { table-layout: fixed; overflow-wrap: anywhere; }
 .control-panel fieldset {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
   gap: var(--space-3);
   margin: var(--space-4) 0;
   border: 1px solid var(--divider);
   border-radius: var(--radius-medium);
   background: var(--surface);
 }
+.control-panel legend { max-inline-size: 100%; overflow-wrap: anywhere; }
+.control-panel .follow-replacement-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.control-panel .follow-replacement-row > * { max-inline-size: 100%; overflow-wrap: anywhere; }
 
 @media (max-width: 42rem) {
   main { width: calc(100% - 1rem); max-width: 74rem; padding-top: var(--space-6); }
@@ -466,6 +471,11 @@ table { width: 100%; border-collapse: collapse; }
   .section-summary { grid-column: 1; grid-row: 2; }
   .section-toggle .chevron { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
   .responsive-table thead { display: none; }
+  .manager-authority-table thead {
+    display: block; position: absolute; width: 1px; height: 1px;
+    overflow: hidden; clip-path: inset(50%);
+  }
+  .control-panel .follow-replacement-row { display: grid; grid-template-columns: minmax(0, 1fr); }
   .responsive-table, .responsive-table tbody, .responsive-table tr,
   .responsive-table th, .responsive-table td { display: block; width: 100%; }
   .responsive-table tr { padding: var(--space-3) 0; border-bottom: 1px solid var(--divider); }

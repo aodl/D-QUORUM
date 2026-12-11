@@ -234,8 +234,9 @@ test("manager authority uses exact parsed principals and unavailable never autho
 });
 
 class FakeNode {
-  constructor(tag) { this.tag = tag; this.children = []; this.textContent = ""; }
+  constructor(tag) { this.tag = tag; this.children = []; this.textContent = ""; this.attributes = {}; }
   append(...children) { this.children.push(...children); }
+  setAttribute(name, value) { this.attributes[name] = value; }
 }
 
 test("raw duplicates and hostile names render inert while new reports recompute authority", () => {
@@ -252,6 +253,12 @@ test("raw duplicates and hostile names render inert while new reports recompute 
     assert.doesNotMatch(rendered, /AddHotKey|manage_neuron/);
     assert.match(rendered, /Eligible proposer/);
     assert.match(rendered, /subject to fresh preflight and confirmation/);
+    const table = root.children.find((node) => node.tag === "table");
+    assert.equal(table.className, "responsive-table manager-authority-table");
+    const [, header, body] = table.children;
+    assert.ok(header.children[0].children.every((cell) => cell.attributes.scope === "col"));
+    assert.deepEqual(body.children[0].children.map((cell) => cell.attributes["data-label"]),
+      header.children[0].children.map((cell) => cell.textContent));
     assert.doesNotMatch(rendered, /future proposer|separately audited transaction tranche|No NNS mutation is performed/);
     assert.equal(classifyManagerAuthority(first, user).eligible, true);
     assert.equal(classifyManagerAuthority(manager("Found", [other]), user).eligible, false);

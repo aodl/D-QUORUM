@@ -24,22 +24,42 @@ export function renderManagerAuthority(root, report, authenticatedPrincipal) {
     element("p", "Roles in this table are computed locally from the current live report and are read-only. Transaction controls below can submit signed calls directly from this browser to NNS Governance after fresh preflight, exact review, and confirmation. Dendrite remains anonymous and stores no identity or transaction history."),
   );
   const table = document.createElement("table");
+  table.className = "responsive-table manager-authority-table";
+  table.setAttribute("role", "table");
   table.append(element("caption", "Current principal and raw manager entries"));
+  const labels = ["Manager neuron", "Known name", "Evidence", "Your role", "Eligible proposer"];
+  const header = document.createElement("thead"), body = document.createElement("tbody");
+  header.setAttribute("role", "rowgroup");
+  body.setAttribute("role", "rowgroup");
   const head = document.createElement("tr");
-  for (const label of ["Manager neuron", "Known name", "Evidence", "Your role", "Eligible proposer"]) head.append(element("th", label));
-  table.append(head);
+  head.setAttribute("role", "row");
+  for (const label of labels) {
+    const cell = element("th", label);
+    cell.setAttribute("scope", "col");
+    cell.setAttribute("role", "columnheader");
+    head.append(cell);
+  }
+  header.append(head);
   for (const manager of report.managers) {
     const classification = classifyManagerAuthority(manager, authenticatedPrincipal);
     const row = document.createElement("tr");
-    for (const value of [
+    row.setAttribute("role", "row");
+    const values = [
       manager.neuron_id,
       manager.known_neuron?.[0]?.name ?? "None",
       variantName(manager.evidence_status),
       classification.role,
       classification.eligible ? "Yes — subject to fresh preflight and confirmation" : "No",
-    ]) row.append(element("td", value));
-    table.append(row);
+    ];
+    values.forEach((value, index) => {
+      const cell = element("td", value);
+      cell.setAttribute("data-label", labels[index]);
+      cell.setAttribute("role", "cell");
+      row.append(cell);
+    });
+    body.append(row);
   }
+  table.append(header, body);
   root.append(
     table,
     element("p", "Only a manager neuron's controller may add this principal as a hotkey. An existing hotkey cannot add another hotkey. Never add a hotkey to the target Dendrite neuron. Onboarding is not complete until a later route-loaded report shows the principal."),

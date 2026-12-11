@@ -78,7 +78,23 @@ export function renderAdvancedCommands(root, context) {
 
   const following = box("Set following", "Each explicit row replaces one recognised topic with zero to fifteen unique followees. Candidate restrictions are the same as the single-topic workflow.");
   const rows = document.createElement("div");
-  const addRow = () => { const row = document.createElement("div"), topic = topicChoice(), followees = field("set-followees", "Complete replacement; empty clears where permitted"), fixed = element("span", ""); const update = () => { const code = Number(topic.value), unrestricted = code === 1 || context.report.committed_topics?.some((entry) => entry.topic === code); followees.disabled = false; fixed.textContent = unrestricted ? "" : "Exactly one approved default: alpha-vote, omega-vote, or omega-reject"; }; topic.addEventListener("change", update); update(); row.append(topic, followees, fixed); rows.append(row); };
+  const addRow = () => {
+    const row = element("div", undefined, "follow-replacement-row");
+    const topic = topicChoice();
+    topic.ariaLabel = "Topic to replace";
+    const followees = field("set-followees", "Complete replacement; empty clears where permitted");
+    followees.ariaLabel = "Replacement followee neuron IDs";
+    const fixed = element("span", "");
+    const update = () => {
+      const code = Number(topic.value);
+      const unrestricted = code === 1 || context.report.committed_topics?.some((entry) => entry.topic === code);
+      fixed.textContent = unrestricted ? "" : "Exactly one approved default: alpha-vote, omega-vote, or omega-reject";
+    };
+    topic.addEventListener("change", update);
+    update();
+    row.append(topic, followees, fixed);
+    rows.append(row);
+  };
   addRow();
   following.append(rows, button("Add topic row", addRow), button("Review SetFollowing", run(async () => {
     if (Array.from(rows.children).some((row) => row.children[0].value === "")) throw new Error("Select an explicit recognised topic for every row.");

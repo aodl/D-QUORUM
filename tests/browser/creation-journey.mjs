@@ -383,7 +383,7 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
    await page.select('.control-panel select',String(manager));await fill('management-proposal',post);await visible('Review manager vote');await page.waitForSelector('.transaction-review');await page.click('[name=confirmation]');await visible('Submit exact reviewed request');
    await page.waitForFunction(()=>!document.querySelector('.transaction-review'),{timeout:90000});
   }
-  page=restoredCreator;await screen('management');
+  page=restoredCreator;await screen('management',[1280,430,390,375,320]);
   await writeEvidence(`${directory}/creation-post-final-management.json`,JSON.stringify({proposal:post,target:t,controller:c}));
   await waitSignal('creation-browser-verified');
   await writeEvidence(`${directory}/production-v3-journey.json`,JSON.stringify({entry:'landing page Create a Dendrite link',receipt_version:saved.value.version,creation:saved.value.plan.creation_id,controller:c,neuron:t,registration,rehearsal,post_final_management:post,original_payment:payment.request_binding.request_id,original_rehearsal:proposalIntent.request_binding.request_id,receipt_restored_in_fresh_context:true,readiness_recovered_after_lost_reply:lostReadiness.faultRequestIds[0]}));
