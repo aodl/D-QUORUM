@@ -244,7 +244,12 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
     throw Error('Empty setup did not explain its local deficiencies');
   await screen('validation',[1280,390,320]);
 
-  for(const manager of fixture.managers)await fill('production-manager',String(manager));
+  for(const manager of fixture.managers){
+   const id=String(manager),selector='select[name="production-manager"]';
+   await page.waitForFunction((selector,id)=>[...document.querySelectorAll(`${selector} option`)].some(option=>option.value===id),{timeout:90000},selector,id);
+   await page.select(selector,id);
+   await page.waitForFunction(id=>[...document.querySelectorAll('.creation-manager-list li p')].some(row=>row.textContent===id),{timeout:90000},id);
+  }
   await fill('add-topic','4');
   for(const manager of fixture.managers.slice(0,3)){
    const selector=`[name="delegate-4-${manager}"]`;
