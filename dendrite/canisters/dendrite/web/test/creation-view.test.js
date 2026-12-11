@@ -114,6 +114,11 @@ test("ordinary setup preselects only one eligible manager when discovery complet
   const f=mount({planless:true,discoverManagers:async()=>({complete,managers:[{id:"11",name:"Known manager"}]})});
   try{
    await Promise.resolve();
+   const profile=find(f.root,"creation-profile");
+   assert.equal(profile.value,"");
+   assert.equal(find(f.root,"manager-choice"),undefined);
+   profile.value="RecoverableTest";
+   await profile.emit("change");
    const select=find(f.root,"manager-choice");
    assert.equal(select.value,expected);
    assert.match(select.textContent,/Known manager/);
