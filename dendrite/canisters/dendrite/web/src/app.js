@@ -93,6 +93,7 @@ export function createApplication({
   let currentTransactionNotices;
   let creationController;
   let creationView;
+  let creationPrincipal;
   let creationContainer;
 
   const newOperation = (kind, neuronId, generation) => Object.freeze({
@@ -191,6 +192,13 @@ export function createApplication({
     const nextActor = session?.signingIdentity
       ? await nnsActorFactory(session.signingIdentity)
       : undefined;
+    const principalText = principal.toText();
+    if (creationController && creationPrincipal && principalText !== creationPrincipal) {
+      await creationController.deactivate();
+      creationController = undefined;
+      creationView = undefined;
+    }
+    creationPrincipal = principalText;
     authenticatedPrincipal = principal;
     authenticatedSession = session?.signingIdentity ? session : undefined;
     authenticatedNnsActor = nextActor;
@@ -470,7 +478,8 @@ export function createApplication({
 
   function renderCurrent() {
     if (currentView === "creation" && /^#\/(create|resume)$/.test(location.hash)) {
-      renderCreation();
+      if (creationController) renderCreation();
+      else loadCreation();
       return;
     }
     const match = /^#\/neuron\/([1-9][0-9]*)$/.exec(location.hash);
@@ -559,7 +568,7 @@ export function createApplication({
         getSession: () => authenticationTransition === "none" ? authenticatedSession : undefined,
         getNnsActor: async () => { if (!authenticatedNnsActor) throw Error("Sign in with the existing Governance-only identity first."); return authenticatedNnsActor; },
         getService: actor,
-        onChange: () => { if (currentView === "creation" && creationContainer) creationView.render(creationContainer); },
+        onChange: () => { if (currentView === "creation" && creationContainer) creationView?.render(creationContainer); },
       });
       creationView = createCreationView({ controller: creationController, copyText,
         signedIn: () => !!authenticatedSession,
