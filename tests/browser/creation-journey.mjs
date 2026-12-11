@@ -166,7 +166,25 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
    }
    await page.setViewport({width:1280,height:900});
   };
-  const heading=label=>page.waitForFunction(label=>[...document.querySelectorAll('.creation-card h2')].some(h=>h.textContent===label),{timeout:180000},label);
+  const heading=async(label,{timeout=180000,requireIdle=false}={})=>{
+   try{
+    await page.waitForFunction(({label,requireIdle})=>{
+     const root=document.querySelector('.creation-workflow');
+     return [...root?.querySelectorAll('.creation-card h2')??[]].some(h=>h.textContent===label)
+      ||requireIdle&&root?.getAttribute('aria-busy')==='false'&&root.querySelector('.creation-card [role="alert"]');
+    },{timeout},{label,requireIdle});
+    if(requireIdle)await idle();
+   }catch(error){
+    const observed=await page.$eval('.creation-workflow',root=>({
+     busy:root.getAttribute('aria-busy'),
+     headings:[...root.querySelectorAll('.creation-card h2')].map(h=>h.textContent),
+     actions:[...root.querySelectorAll('.creation-card button')].filter(button=>button.checkVisibility()).map(button=>button.textContent),
+    }));
+    console.error(JSON.stringify({phase:'production creation heading',expected:label,observed}));
+    await page.screenshot({path:`${directory}/production-v3-unexpected-stage.png`,fullPage:true});
+    throw error;
+   }
+  };
   const current=(name)=>page.waitForSelector(`[name="${name}"]`,{visible:true});
   const owner=async()=>{
    for(const label of ['Continue with Internet Identity to verify your controller','Continue with Internet Identity to verify creation progress']){
@@ -265,7 +283,7 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   if(payment.state!=='Confirmed'||payment.id!==unknown.id||payment.request_binding.request_id!==unknown.request_binding.request_id)throw Error('Stake recovery did not settle the original request');
   await reauthenticate('Continue with Internet Identity to install the controller');
   await reauthenticate('Continue with Internet Identity to configure the neuron');
-  await heading('Commit the two-year lock');await screen('lock');
+  await heading('Commit the two-year lock',{timeout:360000,requireIdle:true});await screen('lock');
   await page.click('[name=creation-lock-confirmed]');await visible('Commit the two-year lock');await idle();
   saved=await save();await writeEvidence(`${directory}/creation-configured.json`,saved.json);
   await heading('Register your Dendrite');await screen('register');
