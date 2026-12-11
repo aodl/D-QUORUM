@@ -135,3 +135,25 @@ test("the actual main entry point bootstraps without a production auth hook",asy
 test("the production builder requires and generates explicit identity inputs without touching production assets",()=>{const base={...process.env};for(const key of ["DENDRITE_CANISTER_ID","CANISTER_ID_DENDRITE","DENDRITE_DERIVATION_ORIGIN","DENDRITE_ALTERNATIVE_ORIGINS_JSON","DENDRITE_IDENTITY_PROVIDER"])delete base[key];assert.notEqual(spawnSync(process.execPath,["canisters/dendrite/web/build-frontend.mjs"],{env:base}).status,0);const output=mkdtempSync(join(tmpdir(),"dendrite-frontend-test-"));try{const env={...base,...productionEnvironment,DENDRITE_ALTERNATIVE_ORIGINS_JSON:'["https://z.example","https://a.example"]',DENDRITE_FRONTEND_OUTPUT_DIR:output};const built=spawnSync(process.execPath,["canisters/dendrite/web/build-frontend.mjs"],{env,encoding:"utf8"});assert.equal(built.status,0,built.stderr);const manifest=JSON.parse(readFileSync(join(output,"asset-manifest.json"),"utf8"));const bundle=readFileSync(join(output,manifest["app.js"]),"utf8");assert.match(bundle,new RegExp(configuredPrincipal));assert.doesNotMatch(bundle,/__DENDRITE_AUTH_SESSION__/);assert.ok(/limit:32,exclude_topic:\[\],include_all_manage_neuron_proposals:\[!0\]/.test(bundle),"creation recovery requests one bounded history page");assert.equal(readFileSync(join(output,".well-known/ii-alternative-origins"),"utf8"),'{"alternativeOrigins":["https://a.example","https://z.example"]}');assert.doesNotMatch(bundle,/\?[^:]*:"aaaaa-aa"/);}finally{rmSync(output,{recursive:true,force:true});}});
 test("each identity configuration input deterministically changes frontend bytes",()=>{const base={...process.env,...productionEnvironment};const variants=[base,{...base,DENDRITE_DERIVATION_ORIGIN:"https://other.example"},{...base,DENDRITE_ALTERNATIVE_ORIGINS_JSON:'["https://alt.example"]'},{...base,DENDRITE_BUILD_MODE:"local",DENDRITE_API_HOST:"http://localhost:4943",DENDRITE_FETCH_ROOT_KEY:"true",DENDRITE_DERIVATION_ORIGIN:"http://localhost:8000",DENDRITE_IDENTITY_PROVIDER:"http://localhost:4944/authorize"}];const outputs=[];try{for(const environment of variants){const output=mkdtempSync(join(tmpdir(),"dendrite-identity-input-"));outputs.push(output);const built=spawnSync(process.execPath,["canisters/dendrite/web/build-frontend.mjs"],{env:{...environment,DENDRITE_FRONTEND_OUTPUT_DIR:output},encoding:"utf8"});assert.equal(built.status,0,built.stderr);}const bundles=outputs.map((output)=>{const manifest=JSON.parse(readFileSync(join(output,"asset-manifest.json"),"utf8"));return createHash("sha256").update(readFileSync(join(output,manifest["app.js"]))).digest("hex");});assert.equal(new Set(bundles).size,variants.length);}finally{for(const output of outputs)rmSync(output,{recursive:true,force:true});}});
 test("transaction IDL is generated exactly from reviewed Candid and consumed fields affect it",()=>{const output=mkdtempSync(join(tmpdir(),"dendrite-idl-"));try{const generated=join(output,"generated.js"),changedDid=join(output,"changed.did"),changed=join(output,"changed.js");let result=spawnSync("tools/scripts/generate-transaction-idl.sh",["candid/nns-governance/governance-transaction.subset.did",generated],{encoding:"utf8"});assert.equal(result.status,0,result.stderr);assert.equal(readFileSync(generated,"utf8"),readFileSync("src/declarations/nns-governance/nns-governance.did.js","utf8"));writeFileSync(changedDid,readFileSync("candid/nns-governance/governance-transaction.subset.did","utf8").replace("cached_neuron_stake_e8s : nat64","cached_neuron_stake_e8s : nat32"));result=spawnSync("tools/scripts/generate-transaction-idl.sh",[changedDid,changed],{encoding:"utf8"});assert.equal(result.status,0,result.stderr);assert.notEqual(readFileSync(changed,"utf8"),readFileSync(generated,"utf8"));assert.doesNotMatch(readFileSync(generated,"utf8"),/\['query'\]/);}finally{rmSync(output,{recursive:true,force:true});}});
+
+test("principal copying waits for the clipboard and provides a selectable fallback",async()=>{
+ const previous=globalThis.document,root=new FakeNode("main"),location={hash:""};
+ globalThis.document=fakeDocument(root);
+ try{
+  const {Principal}=await import("@icp-sdk/core/principal");
+  const principal=Principal.selfAuthenticating(Uint8Array.of(2,4,6));
+  let copied,deny=false;
+  const app=createApplication({root,location,onHashChange:()=>{},authSession:{
+    configuration:{derivationOrigin:"https://dendrite.example"},restore:async()=>principal,signOut:async()=>{},
+  },copyText:async value=>{if(deny)throw Error("denied");copied=value;}});
+  await app.start();
+  const button=findNode(root,node=>node.textContent==="Copy principal");
+  await button.dispatch("click");
+  assert.equal(copied,principal.toText());
+  assert.ok(findNode(root,node=>node.textContent==="Principal copied."));
+  deny=true;
+  await button.dispatch("click");
+  assert.ok(findNode(root,node=>node.tag==="details"&&node.open));
+  assert.ok(findNode(root,node=>node.textContent.includes("Select and copy the principal")));
+ }finally{globalThis.document=previous;}
+});

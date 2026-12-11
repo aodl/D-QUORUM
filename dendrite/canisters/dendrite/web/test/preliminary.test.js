@@ -20,7 +20,7 @@ import {
   listNeuronsRequest,
   validateListNeuronsBatch,
 } from "../src/preliminary-evidence.js";
-import { evaluatePreliminary } from "../src/preliminary-evaluator.js";
+import { createPreliminaryAnalyzer, evaluatePreliminary } from "../src/preliminary-evaluator.js";
 import { createApplication } from "../src/app.js";
 import {
   groupTopics,
@@ -69,6 +69,27 @@ const metadataResult = (raw, timestamp = 100n) => ({
 });
 const metadataFor = (resolve = (id) => neuron(id)) =>
   async (id) => metadataResult(resolve(BigInt(id)));
+
+test("lookup reports established failures and never invents an observation", async () => {
+  for (const [failure, cause] of [
+    [new PreliminaryEvidenceError("InvalidSnapshot", "missing target time"), "InvalidSnapshot"],
+    [new PreliminaryEvidenceError("InvalidResponse", "contradictory batch"), "InvalidResponse"],
+    [Object.assign(new Error("unverified signature"), {name:"TrustError"}), "Unverified"],
+    [Object.assign(new Error("connection was interrupted"), {name:"TransportError"}), "Transport"],
+    [new Error("Candid decoding failed"), "DecodeFailed"],
+    [new Error("Governance rejected the request"), "Rejected"],
+    [null, "NoPublicData"],
+  ]) {
+    const analyzer=createPreliminaryAnalyzer({
+      controllerReader:{},
+      loaderFactory:async()=>({loadTarget:async()=>{
+        if(failure)throw failure;
+        return {lookup:{kind:"ConfirmedMissing"},retrievedAtTimestampSeconds:0n};
+      }}),
+    });
+    await assert.rejects(analyzer.analyze(18446744073709551615n), {lookupCause:cause});
+  }
+});
 
 test("dissolution uses the corresponding Governance observation and exact nat64 arithmetic", () => {
   const max = (1n << 64n) - 1n, standard = 63_115_200n;

@@ -244,6 +244,23 @@ test("unused ICP return reconciles the original fixed-account block after losing
  block.transaction.operation[0].Transfer.to=destination;await f.controller.searchOriginalPayment();assert.equal(f.controller.receipt.intents[0].state,"Confirmed");assert.equal(f.controller.receipt.intents[0].argument,original);assert.equal(f.state.transfers.length,1);
 });
 
+test("cost review distinguishes quote freshness and fails closed until a new valid read",async()=>{
+ const now=BigInt(Math.floor(Date.now()/1000)), f=fixture();
+ for(const [rate,timestamp,message] of [
+  [0n,now,/conversion rate is invalid/],
+  [50000n,now+600n,/dated in the future/],
+  [50000n,now-600n,/quote is stale/],
+ ]){
+  f.state.rate=rate;f.state.rateTimestamp=timestamp;
+  await assert.rejects(f.controller.review(guidedInput),message);
+  assert.equal(f.controller.receipt,undefined);
+  assert.equal(f.state.transfers.length,0);
+ }
+ f.state.rate=50000n;f.state.rateTimestamp=BigInt(Math.floor(Date.now()/1000));
+ await f.controller.review(guidedInput);
+ assert.ok(f.controller.receipt);
+});
+
 test("incomplete production setup reports form problems before any economics or quote reads",async()=>{
  const f=fixture();
  await assert.rejects(f.controller.review({profile:"ProductionCandidate",managers:[],committedTopics:[],
