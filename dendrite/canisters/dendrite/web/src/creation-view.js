@@ -206,25 +206,58 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     if(!editing)form.append(details("Choose a different withdrawal account",returnOptions));
     const proceed=element("button",editing?"Review changes":reviewFailed?"Retry cost check":"Continue to cost review","button-primary");
     proceed.disabled=c.busy;
-    if(setupIssues.length){
-      const summary=element("div",undefined,"error");summary.setAttribute("role","alert");summary.tabIndex=-1;
+    const setupInput=()=>({
+      profile:draft.profile,
+      managers:production?productionManagers:[managerId],
+      committedTopics:productionTopics,
+      delegates:productionDelegates,
+      defaultNeuronId:draft.defaultNeuronId,
+      returnAccount:draft.returnAccount,
+      metadata:production?{name:draft.name,description:draft.description,links:ids(draft.links)}:null,
+    });
+    const issueContainer=element("div",undefined,"setup-issue-container");
+    const fields=[...(form.querySelectorAll?.("input, select, textarea")??[])];
+    const descriptions=new Map(fields.map(control=>[control,control.getAttribute("aria-describedby")]));
+    function showSetupIssues(){
+      issueContainer.replaceChildren();
+      for(const [control,hint] of descriptions){
+        control.removeAttribute("aria-invalid");
+        if(hint)control.setAttribute("aria-describedby",hint);
+        else control.removeAttribute("aria-describedby");
+      }
+      if(!setupIssues.length)return;
+      const summary=element("div",undefined,"error setup-errors");
+      summary.setAttribute("role","alert");summary.tabIndex=-1;
       summary.append(element("p","Review these setup choices"));
       const list=element("ul");
       for(const [index,issue] of setupIssues.entries()){
-        const item=element("li",issue.message);item.id=`setup-error-${index}`;list.append(item);
-        const field=[...(form.querySelectorAll?.("input, select, textarea")??[])].find(input=>input.name===issue.field||input.name.startsWith(`${issue.field}-`));
-        if(field){
-          field.setAttribute("aria-invalid","true");
-          field.setAttribute("aria-describedby",[field.getAttribute("aria-describedby"),item.id].filter(Boolean).join(" "));
+        const item=element("li",issue.message);
+        item.id=`setup-error-${index}`;
+        list.append(item);
+        const control=fields.find(input=>input.name===issue.field||input.name.startsWith(`${issue.field}-`)
+          ||issue.field==="manager-id"&&input.name==="manager-choice");
+        if(control){
+          control.setAttribute("aria-invalid","true");
+          control.setAttribute("aria-describedby",[control.getAttribute("aria-describedby"),item.id].filter(Boolean).join(" "));
         }
       }
-      summary.append(list);form.append(summary);
+      summary.append(list);
+      issueContainer.append(summary);
     }
-    form.append(feedback(),proceed);
+    if(setupIssues.length)setupIssues=creationSetupIssues(setupInput());
+    showSetupIssues();
+    form.addEventListener("input",()=>{
+      if(!setupIssues.length)return;
+      const issues=creationSetupIssues(setupInput());
+      if(JSON.stringify(issues)===JSON.stringify(setupIssues))return;
+      setupIssues=issues;
+      showSetupIssues();
+    });
+    form.append(issueContainer,feedback(),proceed);
     form.addEventListener("submit",event=>{
       event.preventDefault();
       void act(async()=>{
-        const inputs={profile:draft.profile,managers:production?productionManagers:[managerId],committedTopics:productionTopics,delegates:productionDelegates,defaultNeuronId:draft.defaultNeuronId,returnAccount:draft.returnAccount,metadata:production?{name:draft.name,description:draft.description,links:ids(draft.links)}:null};
+        const inputs=setupInput();
         if(editing){
           await c.reviewRevision({...inputs,stakeIcp:draft.stakeIcp,provisionIcp:draft.provisionIcp,provisionCycles:draft.provisionCycles});
           editing=false;

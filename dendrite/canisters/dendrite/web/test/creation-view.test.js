@@ -9,14 +9,29 @@ import {newCreationReceipt} from "../src/creation-receipt.js";
 // signed-browser/replica lanes independently prove authority and external effects.
 class Node {
   constructor(tag){this.tagName=tag.toUpperCase();this.children=[];this.events={};this.attributes={};this.value="";this.checked=false;}
-  append(...nodes){this.children.push(...nodes);}
-  replaceChildren(...nodes){this.children=[...nodes];}
+  append(...nodes){for(const node of nodes){node.parentNode=this;this.children.push(node);}}
+  replaceChildren(...nodes){this.children=[];this.append(...nodes);}
+  remove(){this.parentNode.children=this.parentNode.children.filter(node=>node!==this);}
+  querySelectorAll(selectors){
+    const tags=selectors.split(",").map(selector=>selector.trim().toUpperCase());
+    return walk(this).slice(1).filter(node=>tags.includes(node.tagName));
+  }
   set textContent(value){this.text=String(value);}
   get textContent(){return (this.text??"")+this.children.map(n=>n.textContent??"").join(" ");}
   set innerHTML(_){throw Error("HTML parsing is forbidden");}
   setAttribute(name,value){this.attributes[name]=value;}
+  getAttribute(name){return this.attributes[name]??null;}
+  querySelector(selector){
+    if(selector==='[role="alert"]')return walk(this).slice(1).find(node=>node.getAttribute("role")==="alert");
+    return this.querySelectorAll(selector)[0];
+  }
+  focus(){}
+  removeAttribute(name){delete this.attributes[name];}
   addEventListener(name,fn){(this.events[name]??=[]).push(fn);}
-  async emit(name){for(const fn of this.events[name]??[])await fn({preventDefault(){}});}
+  async emit(name){
+    for(const fn of this.events[name]??[])await fn({preventDefault(){}});
+    if(name==="input")await this.parentNode?.emit(name);
+  }
   click(){return this.emit("click");}
 }
 const walk=root=>[root,...root.children.flatMap(walk)];
@@ -127,6 +142,27 @@ test("ordinary setup preselects only one eligible manager when discovery complet
    assert.ok(find(f.root,"manager-id"));
   }finally{f.close();}
  }
+});
+test("correcting a setup field removes its obsolete warning and leaves other issues visible",async()=>{
+ const f=mount({planless:true,discoverManagers:async()=>({complete:true,managers:[]})});
+ try{
+  const profile=find(f.root,"creation-profile");
+  profile.value="ProductionCandidate";
+  await profile.emit("change");
+  const form=walk(f.root).find(node=>node.tagName==="FORM");
+  await form.emit("submit");
+  let name=find(f.root,"name");
+  assert.equal(name.getAttribute("aria-invalid"),"true");
+  assert.match(f.root.textContent,/Enter a public registration name/);
+  name.value="Reviewed registration";
+  await name.emit("input");
+  assert.equal(find(f.root,"name"),name,"editing preserves the active control");
+  assert.equal(name.getAttribute("aria-invalid"),null);
+  assert.equal(name.getAttribute("aria-describedby"),"setup-hint-name");
+  assert.doesNotMatch(f.root.textContent,/Enter a public registration name/);
+  assert.match(f.root.textContent,/Select 5–15 distinct managers/);
+  assert.equal(f.calls.length,0);
+ }finally{f.close();}
 });
 test("an independent manager keeps the entered neuron ID through a rerender",async()=>{
  const votes=[];

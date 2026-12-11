@@ -155,11 +155,11 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
  }
  if(v3){
   const visible=press;
-  const screen=async(stage)=>{
+  const screen=async(stage,widths=[1280,390])=>{
    await page.$$eval('details[open] > summary',summaries=>{
     summaries.find(s=>s.textContent==='Technical details')?.click();
    });
-   for(const width of [1280,390]){
+   for(const width of widths){
     await page.setViewport({width,height:900});
     if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1))throw Error(`Production creation overflows at ${stage} (${width}px)`);
     await page.screenshot({path:`${directory}/production-v3-${stage}-${width}.png`,fullPage:true});
@@ -210,9 +210,7 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   const issues=await page.$eval('.creation-card [role=alert]',node=>node.textContent);
   if(!issues.includes('Select 5–15 distinct managers')||!issues.includes('Select at least one distinct committed topic'))
     throw Error('Empty setup did not explain its local deficiencies');
-  await page.setViewport({width:320,height:844});
-  await screen('validation-320');
-  await page.setViewport({width:1440,height:900});
+  await screen('validation',[1280,390,320]);
 
   for(const manager of fixture.managers)await fill('production-manager',String(manager));
   await fill('add-topic','4');
@@ -224,10 +222,8 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   await fill('defaultNeuronId','18422777432977120264');
   await fill('name','Local creation candidate');
   await fill('description','An independently managed Dendrite created through the ordinary production journey.');
-  await page.setViewport({width:320,height:844});
-  await screen('setup-320');
-  await page.setViewport({width:1440,height:900});
-  await screen('setup');
+  await page.waitForFunction(()=>!document.querySelector(".setup-errors"));
+  await screen('setup',[1280,390,320]);
   await visible('Continue to cost review');await heading('Review setup costs');await idle();
   await screen('review');
   const plan=await save();
