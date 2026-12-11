@@ -209,7 +209,7 @@ test("frontend documentation URLs resolve to retained documents", () => {
     assert.doesNotMatch(bundle, new RegExp(path.replaceAll("/", "\\/")));
   }
   const repositoryDocumentationUrl =
-    /https:\/\/github\.com\/aodl\/NNS_Dendrite_Standard\/blob\/main\/([^"'`)\s]+\.md)/g;
+    /https:\/\/github\.com\/aodl\/D-QUORUM\/blob\/main\/dendrite\/([^"'`)\s]+\.md)/g;
   const paths = [...source.matchAll(repositoryDocumentationUrl)].map((match) => match[1]);
   assert.ok(paths.length > 0);
   for (const path of paths) {

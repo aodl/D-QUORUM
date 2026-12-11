@@ -8,16 +8,16 @@ browsing loads one public report from strictly validated Governance queries and
 certified controller state in browser memory. There is no manual report action or
 public consensus-report mode. The public canister methods are update
 `check_neuron`, bounded read-only update `controller_observation`, and certified
-asset query `http_request`. Existing report interfaces and evaluator semantics
-remain unchanged.
+asset query `http_request`. Governance observation timestamps anchor the remaining delay for timestamp-based
+dissolution. The public report interface expresses this using the existing delay
+and dissolving fields.
 
-The undeployed [creation workflow](docs/operations/creation.md) additionally uses
+The [creation workflow](docs/operations/creation.md) additionally uses
 one temporary bootstrap per new neuron. The browser provisions it with only the
 user's stable II application principal P as controller. A one-manager test reaches
 a recoverable Ready state. A production candidate requires actual registration
 and demonstrated manager governance before separate code-removal and empty-controller
-confirmations. Qualification of these new paths is recorded separately from prior
-production records.
+confirmations. See the production record for deployed revision and qualification provenance.
 
 The neuron page names the known neuron, states the direct Standard verdict with its
 complete ID, presents key neuron characteristics in the header, and then presents Team

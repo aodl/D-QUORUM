@@ -48,11 +48,43 @@ async function activateControl(page,selector){
   await page.keyboard.press("Enter");
 }
 try {
+  const searchPage = await browser.newPage();
+  for (const width of [1440, 320]) {
+    await searchPage.setViewport({ width, height: 844 });
+    await searchPage.goto(baseUrl, {waitUntil:"domcontentloaded"});
+    await searchPage.waitForSelector('input[name="neuron"]');
+    await searchPage.screenshot({path:join(evidenceDirectory,`landing-${width}.png`)});
+  }
+  const searchInput='input[name="neuron"]', searchButton='form button[type="submit"], form button:not([type])';
+  for (const value of ["", "0", "-1", "abc", "01", "+1", "1.5", "18446744073709551616"]) {
+    await searchPage.locator(searchInput).fill(value);
+    await searchPage.click(searchButton);
+    assert.equal(new URL(searchPage.url()).hash, "");
+    assert.equal(await searchPage.$eval(searchInput, input => input.validity.valid), false, value);
+    assert.equal(await searchPage.$eval(searchInput, input => input.value), value);
+  }
+  for (const [method, validId] of [["button",neuronId],["enter","18446744073709551615"],["enter",neuronId],["button",neuronId]]) {
+    await searchPage.locator(searchInput).fill("abc");
+    await searchPage.click(searchButton);
+    assert.equal(await searchPage.$eval(searchInput, input => input.validity.customError), true);
+    await searchPage.locator(searchInput).fill(validId);
+    assert.equal(await searchPage.$eval(searchInput, input => input.validity.customError), false);
+    if (method === "button") await searchPage.click(searchButton);
+    else { await searchPage.focus(searchInput); await searchPage.keyboard.press("Enter"); }
+    await searchPage.waitForFunction(id=>location.hash===`#/neuron/${id}`, {}, validId);
+    await searchPage.goBack({waitUntil:"domcontentloaded"});
+    await searchPage.waitForSelector(searchInput);
+  }
+  await searchPage.close();
   for (const scenario of [
     { name: "desktop", width: 1440, height: 1000 },
     { name: "desktop-actual-page-scale-200-percent", width: 1440, height: 1000, pageScaleFactor: 2 },
     { name: "desktop-200-percent-equivalent-reflow", width: 720, height: 500 },
+    { name: "laptop", width: 1280, height: 800 },
+    { name: "tablet", width: 768, height: 1024 },
+    { name: "wide-mobile", width: 430, height: 932 },
     { name: "mobile", width: 390, height: 844 },
+    { name: "compact-mobile", width: 375, height: 812 },
     { name: "narrow-320-css-pixels", width: 320, height: 844 },
   ]) {
     const context = await browser.createBrowserContext();
@@ -370,6 +402,15 @@ try {
           return Math.min(box.width, box.height);
         })),
     }));
+    const visibleHeader = await page.$$eval(".report-title, .neuron-id, .header-verdict, .raw-report-link",
+      nodes => nodes.map(node => {
+        const box=node.getBoundingClientRect();
+        return {label:node.className, visible:box.width>0&&box.height>0&&box.left>=0&&box.right<=innerWidth+1,
+          clipped:node.scrollWidth>node.clientWidth+1||node.scrollHeight>node.clientHeight+1};
+      }));
+    assert.equal(visibleHeader.length,4);
+    assert(visibleHeader.every(item=>item.visible&&!item.clipped),
+      `${scenario.name} clipped a report heading, identifier or action: ${JSON.stringify(visibleHeader)}`);
     const overflow = measurements.overflow;
     assert(overflow.document <= 1 && overflow.body <= 1,
       `${scenario.name} material horizontal overflow: ${JSON.stringify({

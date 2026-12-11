@@ -428,8 +428,9 @@ Do not split modules merely to manipulate coverage.
 
 Keep pinned Rust/Node/npm versions, lockfiles, digest-pinned build images, verified
 downloaded tools, deterministic asset names, byte comparison of two clean builds,
-artifact hashes, and CycloneDX SBOMs. Root Cargo repository metadata is
-`https://github.com/aodl/NNS_Dendrite_Standard`. All xtask Cargo invocations use
+artifact hashes, and CycloneDX SBOMs. The authoritative repository is
+`https://github.com/aodl/D-QUORUM` under `dendrite/`. Legacy Cargo metadata
+is retained where it is an input to historical builds. All xtask Cargo invocations use
 `--locked`; xtask remains a thin dispatcher.
 
 Prove `pocket-ic`, `backoff`, and `instant` are absent from the production Dendrite Wasm

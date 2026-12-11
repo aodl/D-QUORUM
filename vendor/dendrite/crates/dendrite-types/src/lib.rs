@@ -208,30 +208,24 @@ pub fn evaluate(
         has_concrete_committed_topic,
         "at least one concrete committed topic exists",
     ));
+    let lock_state = match target.dissolving {
+        None => "unavailable",
+        Some(true) => "dissolving",
+        Some(false) if target.dissolve_delay_seconds == Some(0) => "dissolved",
+        Some(false) => "locked",
+    };
     out.push(evidenced_rule(
         now,
         "DENDRITE-LOCK-001",
-        target.dissolving == Some(false),
+        lock_state == "locked",
         "target is locked and not dissolving",
-        format!(
-            "target is {}",
-            target.dissolving.map_or("unavailable", |value| if value {
-                "dissolving"
-            } else {
-                "locked"
-            })
-        ),
-        target.dissolving.map_or_else(
-            || "dissolving state unavailable".into(),
-            |value| {
-                if value {
-                    "dissolving"
-                } else {
-                    "locked and not dissolving"
-                }
-                .into()
-            },
-        ),
+        format!("target is {lock_state}"),
+        match lock_state {
+            "locked" => "locked and not dissolving",
+            "unavailable" => "dissolving state unavailable",
+            _ => lock_state,
+        }
+        .into(),
         "locked and not dissolving",
     ));
     out.push(evidenced_rule(
@@ -1389,6 +1383,72 @@ mod tests {
             "expected {rule_id}={status:?}"
         );
     }
+    #[test]
+    fn unlocked_and_unavailable_evidence_have_distinct_outcomes() {
+        for (delay, dissolving, lock_result, delay_result, overall) in [
+            (
+                Some(MAX_DISSOLVE_DELAY_SECONDS),
+                Some(false),
+                RuleStatus::Pass,
+                RuleStatus::Pass,
+                OverallStatus::Compliant,
+            ),
+            (
+                Some(MAX_DISSOLVE_DELAY_SECONDS + 1),
+                Some(false),
+                RuleStatus::Pass,
+                RuleStatus::Fail,
+                OverallStatus::NonCompliant,
+            ),
+            (
+                Some(1),
+                Some(true),
+                RuleStatus::Fail,
+                RuleStatus::Fail,
+                OverallStatus::NonCompliant,
+            ),
+            (
+                Some(0),
+                Some(false),
+                RuleStatus::Fail,
+                RuleStatus::Fail,
+                OverallStatus::NonCompliant,
+            ),
+            (
+                None,
+                None,
+                RuleStatus::Indeterminate,
+                RuleStatus::Indeterminate,
+                OverallStatus::Indeterminate,
+            ),
+        ] {
+            let mut evidence = compliant_evidence();
+            let neuron = evidence.target.as_mut().unwrap();
+            neuron.dissolve_delay_seconds = delay;
+            neuron.dissolving = dissolving;
+            let report = evaluate(42, &evidence, SOURCE_REVISION);
+            assert_eq!(report.overall_status, overall);
+            assert_eq!(
+                report
+                    .rules
+                    .iter()
+                    .find(|rule| rule.rule_id == "DENDRITE-LOCK-001")
+                    .unwrap()
+                    .status,
+                lock_result
+            );
+            assert_eq!(
+                report
+                    .rules
+                    .iter()
+                    .find(|rule| rule.rule_id == "DENDRITE-LOCK-002")
+                    .unwrap()
+                    .status,
+                delay_result
+            );
+        }
+    }
+
     #[test]
     fn focused_target_posture_mutations_fail_their_rules() {
         let mut e = compliant_evidence();

@@ -29,6 +29,11 @@ export function natString(value,{nonzero=false}={}) {
 }
 const variant=value=>Object.keys(value??{})[0];
 const distinct=(values,min=0,max=15)=>values.length>=min&&values.length<=max&&new Set(values.map(String)).size===values.length;
+const validManagers=(ids,production)=>production?distinct(ids,5):distinct(ids,1,1);
+const validTopics=(topics,production)=>distinct(topics,production?1:0,16)
+  && topics.every(topic=>Number.isInteger(topic)&&topic>1&&RECOGNISED_TOPICS.includes(topic));
+const validDelegates=(ids,managers)=>distinct(ids,3)&&ids.every(id=>managers.includes(id));
+
 function metadata(value) {
   if(value===null)return [];
   exactKeys(value,["name","description","links"],"known-neuron metadata");
@@ -55,18 +60,23 @@ export function parseCreationPlan(value,bindings) {
   if(bindings&&(value.origin!==bindings.origin||value.api_host!==bindings.host||value.dendrite_service!==bindings.canisterId||value.network!==(bindings.local?"Local":"Ic")))throw Error("Receipt belongs to another network, API or application origin.");
   if(value.network==="Ic"&&(value.origin!=="https://hp4av-oiaaa-aaaar-qcaha-cai.icp0.io"||value.api_host!=="https://icp-api.io"||value.dendrite_service!=="hp4av-oiaaa-aaaar-qcaha-cai"))throw Error("Unsupported production creation binding.");
   if(value.network==="Local"&&![4943,4944].some(port=>value.origin===`http://${value.dendrite_service}.localhost:${port}`&&[`http://127.0.0.1:${port}`,`http://localhost:${port}`].includes(value.api_host)))throw Error("Unsupported local creation binding.");
+  if(plan.lock_seconds!==(value.profile==="ProductionCandidate"?MAX_DISSOLVE_DELAY_SECONDS:BigInt(policy.initial_claim_lock_seconds)))throw Error("Lock choice is incompatible with the reviewed profile and pinned protocol.");
+  if(plan.cycle_reserve<BigInt(policy.minimum_cycle_reserve)||plan.cycle_reserve>1_000_000_000_000n||plan.provision_cycles<1_000_000_000_000n||plan.provision_cycles>10_000_000_000_000n)throw Error("Provisioning budget or cycle reserve is outside the reviewed bound.");
+  return {...plan,...parseConfiguration(value)};
+}
+
+function parseConfiguration(value) {
+  const plan={};
   if(!Array.isArray(value.managers)||!Array.isArray(value.following)||!Array.isArray(value.committed_topics))throw Error("Invalid manager/following vectors.");
   plan.managers=value.managers.map(parseNeuronId);
   const production=value.profile==="ProductionCandidate";
-  if(!distinct(plan.managers,production?5:1)||(!production&&plan.managers.length!==1))throw Error("Production requires 5–15 distinct managers; recoverable tests require exactly one.");
-  if(plan.lock_seconds!==(production?MAX_DISSOLVE_DELAY_SECONDS:BigInt(policy.initial_claim_lock_seconds)))throw Error("Lock choice is incompatible with the reviewed profile and pinned protocol.");
-  if(plan.cycle_reserve<BigInt(policy.minimum_cycle_reserve)||plan.cycle_reserve>1_000_000_000_000n||plan.provision_cycles<1_000_000_000_000n||plan.provision_cycles>10_000_000_000_000n)throw Error("Provisioning budget or cycle reserve is outside the reviewed bound.");
+  if(!validManagers(plan.managers,production))throw Error("Production requires 5–15 distinct managers; recoverable tests require exactly one.");
   plan.committed_topics=[...value.committed_topics];
-  if(!distinct(plan.committed_topics,production?1:0,16)||plan.committed_topics.some(t=>!Number.isInteger(t)||!RECOGNISED_TOPICS.includes(t)||[0,1].includes(t)))throw Error("Invalid committed-topic selection.");
+  if(!validTopics(plan.committed_topics,production))throw Error("Invalid committed-topic selection.");
   plan.following=value.following.map(f=>{exactKeys(f,["topic","followees"],"following row");if(!Number.isInteger(f.topic)||!RECOGNISED_TOPICS.includes(f.topic)||!Array.isArray(f.followees))throw Error("Unsupported following topic.");const followees=f.followees.map(parseNeuronId);if(!distinct(followees))throw Error("Duplicate/oversized delegates.");return {topic:f.topic,followees};});
   const map=new Map(plan.following.map(f=>[f.topic,f.followees]));
   if(map.size!==plan.following.length||!map.has(1)||String(map.get(1))!==String(plan.managers))throw Error("Management following must exactly match the reviewed managers.");
-  if(production){if(map.size!==RECOGNISED_TOPICS.length)throw Error("Production following must cover every reviewed topic.");for(const topic of RECOGNISED_TOPICS){if(topic===1)continue;const ids=map.get(topic);if(!ids)throw Error("Missing following topic.");if(plan.committed_topics.includes(topic)){if(ids.length<3||ids.some(id=>!plan.managers.includes(id)))throw Error("Committed delegates require at least three distinct selected managers.");}else if(ids.length!==1||!policy.default_neuron_ids.includes(String(ids[0])))throw Error("Uncommitted topics require one approved singleton default.");}}
+  if(production){if(map.size!==RECOGNISED_TOPICS.length)throw Error("Production following must cover every reviewed topic.");for(const topic of RECOGNISED_TOPICS){if(topic===1)continue;const ids=map.get(topic);if(!ids)throw Error("Missing following topic.");if(plan.committed_topics.includes(topic)){if(!validDelegates(ids,plan.managers))throw Error("Committed delegates require at least three distinct selected managers.");}else if(ids.length!==1||!policy.default_neuron_ids.includes(String(ids[0])))throw Error("Uncommitted topics require one approved singleton default.");}}
   else if(plan.following.length!==1||plan.committed_topics.length)throw Error("Test profile supports only topic-1 following.");
   plan.metadata=metadata(value.metadata);return plan;
 }
@@ -92,14 +102,55 @@ export function createCreationRevision(previous,input,bindings,bootstrap){
   for(const key of immutableRevisionFields)after[key]=before[key];after.revision=String(previous.revision+1n);
   return validateCreationRevision(previous,parseCreationPlan(after,bindings));
 }
+function configurationInput(input) {
+  const managers=input.managers.map(String),production=input.profile==="ProductionCandidate",committed=production?input.committedTopics:[];
+  const following=production?RECOGNISED_TOPICS.map(topic=>({topic,followees:topic===1?managers:committed.includes(topic)?(input.delegates?.[String(topic)]??[]).map(String):[input.defaultNeuronId]})):[{topic:1,followees:managers}];
+  return {profile:input.profile,managers,committed_topics:committed,following,metadata:input.metadata??null};
+}
+
+export function creationSetupIssues(input) {
+  const production=input.profile==="ProductionCandidate";
+  if(!production&&input.profile!=="RecoverableTest")return [{field:"creation-profile",message:"Choose production or recoverable test."}];
+  const issues=[];
+  const report=(field,message)=>issues.push({field,message});
+  try{
+    if(!validManagers(input.managers.map(id=>parseNeuronId(String(id))),production))
+      report(production?"production-manager":"manager-id",production?"Select 5–15 distinct managers.":"Select one manager.");
+  }catch{report(production?"production-manager":"manager-id","Enter a valid non-zero manager neuron ID.");}
+  if(production){
+    if(!validTopics(input.committedTopics,true))report("add-topic","Select at least one distinct committed topic.");
+    for(const topic of input.committedTopics){
+      const delegates=(input.delegates?.[topic]??[]).map(String);
+      if(!validDelegates(delegates,input.managers.map(String)))report(`delegate-${topic}`,`Topic ${topic} needs at least three distinct selected managers as delegates.`);
+    }
+    if(!policy.default_neuron_ids.includes(input.defaultNeuronId))report("defaultNeuronId","Select an approved default followee.");
+    if(!input.metadata?.name?.trim())report("name","Enter a public registration name.");
+    else if(utf8.encode(input.metadata.name).length>200)report("name","Use at most 200 UTF-8 bytes for the name.");
+    if(typeof input.metadata?.description!=="string"||utf8.encode(input.metadata.description).length>3000)report("description","Use at most 3,000 UTF-8 bytes for the description.");
+    for(const link of input.metadata?.links??[]){
+      try{metadata({name:"x",description:"",links:[link]});}
+      catch{report("links","Use credential-free HTTPS links of at most 100 UTF-8 bytes.");break;}
+    }
+    if((input.metadata?.links?.length??0)>10)report("links","Include at most ten registration links.");
+  }
+  try{if(input.returnAccount)validateLegacyAccount(input.returnAccount);}
+  catch{report("creation-return-address","Enter a valid ICP account identifier, or leave it blank to use your account.");}
+  return issues;
+}
+
+export function validateCreationSetup(input) {
+  const issues=creationSetupIssues(input);
+  if(issues.length)throw Error(issues.map(({message})=>message).join(" "));
+  parseConfiguration(configurationInput(input));
+}
+
 export function createCreationPlan(input,owner,bindings,bootstrap) {
   const creationId=crypto.getRandomValues(new Uint8Array(32)),nonce=BigInt(Date.now())*1_000_000n;
-  const managers=input.managers.map(String),production=input.profile==="ProductionCandidate",committed=production?input.committedTopics:[];
-  const following=production?RECOGNISED_TOPICS.map(topic=>({topic,followees:topic===1?managers:committed.includes(topic)?input.delegates[String(topic)].map(String):[input.defaultNeuronId]})):[{topic:1,followees:managers}];
-  return parseCreationPlan({version:policy.version,profile:input.profile,owner:owner.toText(),network:bindings.local?"Local":"Ic",dendrite_service:bindings.canisterId,origin:bindings.origin,api_host:bindings.host,
+  const configuration=configurationInput(input),production=input.profile==="ProductionCandidate";
+  return parseCreationPlan({version:policy.version,...configuration,owner:owner.toText(),network:bindings.local?"Local":"Ic",dendrite_service:bindings.canisterId,origin:bindings.origin,api_host:bindings.host,
     funding_budget_e8s:String(input.provisionE8s??parseIcpToE8s(input.provisionIcp)),icp_fee_e8s:String(input.ledgerFeeE8s),provision_cycles:String(input.provisionCycles),policy_version:STANDARD_VERSION,creation_id:bytesHex(creationId),nonce:nonce.toString(),revision:"1",policy_revision:SOURCE_REVISION,bootstrap_sha256:bootstrap.sha256,
-    managers,committed_topics:committed,following,stake_e8s:String(input.stakeE8s??parseIcpToE8s(input.stakeIcp)),lock_seconds:production?policy.production_lock_seconds:policy.initial_claim_lock_seconds,cycle_reserve:policy.minimum_cycle_reserve,
-    return_account:input.returnAccount?bytesHex(validateLegacyAccount(input.returnAccount)):bytesHex(legacyAccount(owner)),metadata:input.metadata??null},bindings);
+    stake_e8s:String(input.stakeE8s??parseIcpToE8s(input.stakeIcp)),lock_seconds:production?policy.production_lock_seconds:policy.initial_claim_lock_seconds,cycle_reserve:policy.minimum_cycle_reserve,
+    return_account:input.returnAccount?bytesHex(validateLegacyAccount(input.returnAccount)):bytesHex(legacyAccount(owner))},bindings);
 }
 
 export async function creationPreflight(plan,{actor,targetId,now=BigInt(Math.floor(Date.now()/1000))}) {

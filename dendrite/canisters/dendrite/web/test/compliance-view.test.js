@@ -240,7 +240,7 @@ test("the 1.1 direct-rule title catalogue is exact", () => {
     "DENDRITE-CONTROL-002": "Controller canister has no installed code",
     "DENDRITE-CONTROL-003": "No principal controls the controller canister",
     "DENDRITE-CONTROL-004": "Neuron has no hotkeys",
-    "DENDRITE-CONTROL-005": "Required not_for_profit setting is false",
+    "DENDRITE-CONTROL-005": "Governance restricts manager-proposed disbursement",
     "DENDRITE-NM-001": "There are 5–15 managers",
     "DENDRITE-NM-002": "Manager list contains no duplicates",
     "DENDRITE-NM-003": "Neuron is not its own manager",

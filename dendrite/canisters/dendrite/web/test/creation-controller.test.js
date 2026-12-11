@@ -57,7 +57,7 @@ const guidedInput={profile:"RecoverableTest",managers:["11"]};
 test("manager discovery joins authority and public catalogue metadata",async()=>{
  const f=fixture();
  f.gov.list_known_neurons=async()=>({known_neurons:[{id:[{id:11n}],known_neuron_data:[{name:"Public manager"}]}]});
- assert.deepEqual(await f.controller.discoverManagers(),{complete:true,managers:[{id:"11",name:"Public manager"}]});
+ assert.deepEqual(await f.controller.discoverManagers(),{complete:true,managers:[{id:"11",name:"Public manager",role:"Signed-in account is the controller."}]});
  f.gov.list_neurons=async()=>({full_neurons:[{id:[{id:11n}],controller:[other],hot_keys:[],visibility:[2]}],total_pages_available:[10n]});
  assert.deepEqual(await f.controller.discoverManagers(),{complete:false,managers:[]});
 });
@@ -242,6 +242,17 @@ test("unused ICP return reconciles the original fixed-account block after losing
  const block=f.state.blocks.get(7n),destination=block.transaction.operation[0].Transfer.to;block.transaction.operation[0].Transfer.to=legacyAccount(other);
  await assert.rejects(()=>f.controller.reconcileLedger(7n),/exact recovery/);assert.equal(f.controller.receipt.intents[0].state,"Unknown");
  block.transaction.operation[0].Transfer.to=destination;await f.controller.searchOriginalPayment();assert.equal(f.controller.receipt.intents[0].state,"Confirmed");assert.equal(f.controller.receipt.intents[0].argument,original);assert.equal(f.state.transfers.length,1);
+});
+
+test("incomplete production setup reports form problems before any economics or quote reads",async()=>{
+ const f=fixture();
+ await assert.rejects(f.controller.review({profile:"ProductionCandidate",managers:[],committedTopics:[],
+   delegates:{},defaultNeuronId:"18422777432977120264",metadata:{name:"",description:"",links:[]}}),
+   /Select 5–15 distinct managers.*Select at least one distinct committed topic.*Enter a public registration name/);
+ assert.equal(f.state.economicsReads,0);
+ assert.equal(f.controller.receipt,undefined);
+ await f.controller.review(guidedInput);
+ assert.ok(f.controller.receipt);
 });
 
 test("no funding plan is published before the full asynchronous preflight succeeds",async()=>{

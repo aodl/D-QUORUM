@@ -9,8 +9,9 @@ import {IDL} from "@icp-sdk/core/candid";
 import {Principal} from "@icp-sdk/core/principal";
 import {createBrowserProvisioningSession,ICP_LEDGER_CANISTER_ID,CMC_CANISTER_ID,CYCLES_LEDGER_CANISTER_ID,NNS_GOVERNANCE_CANISTER_ID} from "./auth.js";
 import {createProvisioningActors,createProvisioningReader,creationArgumentTypes,creationRegistrationMetadata,verifyCreationRegistrationMetadata,encodeBootstrapPlan,encodeCreationRegistrationProposal,createCanisterWithWitness,bootstrapStatusWithWitness,verifyCreationWitness,readCreationLedgerBlock,verifyOriginalCreationBurn,readCreationStakeBalance,readCreationControllerIcpBalance,creationProposalWithWitness,creationFinancialWithWitness,creationRequestBinding,readCreationRequestWitness} from "./creation-protocol.js";
+import {listNeuronsRequest,validateListNeuronsBatch} from "./preliminary-evidence.js";
 import {conversionCost} from "./creation-cost.js";
-import {createCreationPlan,verifySealedControllerChanges,creationVotingMinimum,createCreationRevision,parseCreationPlan,planJson,creationPreflight,creationPlanDigest} from "./creation-plan.js";
+import {createCreationPlan,verifySealedControllerChanges,creationVotingMinimum,validateCreationSetup,createCreationRevision,parseCreationPlan,planJson,creationPreflight,creationPlanDigest} from "./creation-plan.js";
 import {newCreationReceipt,importCreationReceipt,exportCreationReceipt,addCreationIntent,settleCreationIntent,checkpointCreation,receiptContentDigest,validateCreationReceipt,applyCreationRevision} from "./creation-receipt.js";
 import {bytesHex,hexBytes,sha256Hex,fundingSubaccount,stakingSubaccount,legacyAccount,principalSubaccount} from "./creation-accounts.js";
 import {createCertifiedCanisterStateReader} from "./certified-canister-state.js";
@@ -81,7 +82,11 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
     if(!publicOnly&&receipt&&confirmed("ConvertCycles")){const converted=confirmed("ConvertCycles");return {cyclesOnly:true,fee:null,cyclesFee,rate:converted.reviewed_conversion_rate===null?null:{timestamp_seconds:BigInt(converted.reviewed_quote_timestamp),xdr_permyriad_per_icp:BigInt(converted.reviewed_conversion_rate)},observedAt:BigInt(Math.floor(Date.now()/1000))};}
     const rate=transport.readConversionRate??(publicOnly?()=>a.quote():()=>a.cmc.get_icp_xdr_conversion_rate());
     const [fee,response]=await Promise.all([publicOnly?a.icpFee():a.ledger.icrc1_fee(),rate()]);
-    const now=BigInt(Math.floor(Date.now()/1000));if(response.data.timestamp_seconds>now+300n||response.data.timestamp_seconds<now-300n||response.data.xdr_permyriad_per_icp===0n)throw Error("Conversion quote is stale or unavailable; spending is blocked.");
+    const now=BigInt(Math.floor(Date.now()/1000)),data=response?.data;
+    if(typeof data?.timestamp_seconds!=="bigint"||typeof data?.xdr_permyriad_per_icp!=="bigint")throw Error("No valid conversion quote was returned. Try the cost check again.");
+    if(data.xdr_permyriad_per_icp<=0n)throw Error("The conversion rate is invalid. Try the cost check again.");
+    if(data.timestamp_seconds>now+300n)throw Error("The conversion quote is dated in the future. Check your device clock and try the cost check again.");
+    if(data.timestamp_seconds<now-300n)throw Error("The conversion quote is stale. Try the cost check again.");
     const price={fee,cyclesFee,rate:response.data,observedAt:now};
     if(publicOnly||receipt?.version===3)return price;
     const gross=(plan.funding_budget_e8s-2n*plan.icp_fee_e8s)*response.data.xdr_permyriad_per_icp;return {...price,estimatedGrossCycles:gross,estimatedDepositCredit:gross-cyclesFee,estimatedRemainingCycles:gross-3n*cyclesFee-plan.provision_cycles};}
@@ -235,7 +240,7 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
     },
     get plan(){return plan;},get receipt(){return receipt;},get observed(){return observed;},get prepared(){return prepared;},get busy(){return busy;},get manifest(){return manifest;},get recoveryOnly(){return recoveryOnly;},get journalError(){return journalError;},get canUpgradeBootstrap(){return !!plan&&bytesHex(plan.bootstrap_sha256)!==currentManifest.sha256&&!receipt.bootstrap_upgrade;},
     async discoverManagers(){
-      const session=identity(),owner=session.principal.toText(),actor=await getNnsActor(),eligible=new Set();
+      const session=identity(),owner=session.principal.toText(),actor=await getNnsActor(),eligible=new Map();
       let complete=false;
       for(let page=0n;page<5n;page++){
         const response=await actor.list_neurons({...listRequest(0n),neuron_ids:[],include_neurons_readable_by_caller:true,page_number:[page],page_size:[100n]});
@@ -243,7 +248,7 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
         for(const n of response.full_neurons){
           const id=n.id?.[0]?.id;
           if(typeof id!=="bigint"||id===0n||n.visibility?.[0]!==2||!(n.controller?.[0]?.toText()===owner||n.hot_keys?.some(p=>p.toText()===owner)))continue;
-          eligible.add(String(id));
+          eligible.set(String(id),n.controller?.[0]?.toText()===owner?"Signed-in account is the controller.":"Signed-in account is a hotkey.");
         }
         session.validate();
         if(typeof response.total_pages_available?.[0]==="bigint"&&response.total_pages_available[0]<=page+1n){complete=true;break;}
@@ -252,7 +257,20 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
       // metadata. Join the signed-in caller's authority with the catalogue.
       const names=eligible.size?await knownManagerNames(actor):new Map();
       session.validate();
-      return {managers:[...eligible].filter(id=>names.has(id)).map(id=>({id,name:names.get(id)})),complete};
+      return {managers:[...eligible].filter(([id])=>names.has(id)).map(([id,role])=>({id,name:names.get(id),role})),complete};
+    },
+    async managerEvidence(ids){
+      const session=identity(),actor=await getNnsActor(),requested=ids.map(BigInt);
+      const evidence=validateListNeuronsBatch(requested,await actor.list_neurons(listNeuronsRequest(requested)));
+      session.validate();
+      if(identity().principal.toText()!==session.principal.toText())throw Error("The account changed while checking manager evidence.");
+      const owner=session.principal.toText();
+      return new Map([...evidence.neurons].filter(([,neuron])=>neuron.visibility===2).map(([id,neuron])=>[id,{
+        followees:neuron.followees,
+        authority:neuron.controller?.toText()===owner?"Signed-in account is the controller."
+          :neuron.hotKeys?.some(key=>key.toText()===owner)?"Signed-in account is a hotkey."
+          :"No controller or hotkey authority observed for this account.",
+      }]));
     },
     async knownManagers(){
       const session=identity(),names=await knownManagerNames(await getNnsActor());
@@ -273,7 +291,9 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
         if(session.principal.toText()!==getSession().principal.toText())throw Error("Provisioning authenticated a different P. No controller or financial operation was made.");
         const actors=await actorsFactory(session);check();capabilities.set(profile,{auth,session,actors});published=true;
       }finally{if(!published)await auth.signOut();}});},
-    async review(input){return run(async check=>{identity();if(receipt)throw Error("Preserve the existing creation before starting a separate plan.");
+    async review(draftInput){return run(async check=>{identity();if(receipt)throw Error("Preserve the existing creation before starting a separate plan.");
+      const input=structuredClone(draftInput);
+      validateCreationSetup(input);
       if(!manifest?.sha256)throw Error("Certified bootstrap artifact manifest is unavailable.");
       const economics=await(await getNnsActor()).get_network_economics_parameters();
       const capped=input.stakeIcp===undefined,q=capped?await quote({publicOnly:true}):undefined;

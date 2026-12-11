@@ -18,13 +18,13 @@ import { createCreationJournal } from "./creation-journal.js";
 function resources() {
   const node = document.createElement("p");
   node.append(
-    safeHttpsLink("Standard", "https://github.com/aodl/NNS_Dendrite_Standard/blob/main/docs/standard/NNS_DENDRITE_STANDARD.md"),
+    safeHttpsLink("Standard", "https://github.com/aodl/D-QUORUM/blob/main/dendrite/docs/standard/NNS_DENDRITE_STANDARD.md"),
     document.createTextNode(" · "),
-    safeHttpsLink("Source", "https://github.com/aodl/NNS_Dendrite_Standard"),
+    safeHttpsLink("Source", "https://github.com/aodl/D-QUORUM/tree/main/dendrite"),
     document.createTextNode(" · "),
-    safeHttpsLink("Reproducible builds", "https://github.com/aodl/NNS_Dendrite_Standard/blob/main/docs/operations/reproducible-builds.md"),
+    safeHttpsLink("Reproducible builds", "https://github.com/aodl/D-QUORUM/blob/main/dendrite/docs/operations/reproducible-builds.md"),
     document.createTextNode(" · "),
-    safeHttpsLink("Security model", "https://github.com/aodl/NNS_Dendrite_Standard/blob/main/docs/security.md"),
+    safeHttpsLink("Security model", "https://github.com/aodl/D-QUORUM/blob/main/dendrite/docs/security.md"),
   );
   return node;
 }
@@ -32,6 +32,7 @@ function resources() {
 function showError(root, message) {
   const box = element("div", message, "error");
   box.tabIndex = -1;
+  box.setAttribute("role", "alert");
   root.append(box);
   box.focus();
 }
@@ -291,7 +292,20 @@ export function createApplication({
     principalDisplay.title=principalText;
     panel.append(principalDisplay);
     const copy = element("button", "Copy principal");
-    copy.addEventListener("click", () => copyText(principalText));
+    const feedback = element("p", "", "status copy-feedback");
+    feedback.setAttribute("role", "status");
+    const account = element("details", undefined, "principal-details");
+    account.append(element("summary", "Account principal"), element("code", principalText, "principal-value"));
+    copy.addEventListener("click", async () => {
+      feedback.textContent = "";
+      try {
+        await copyText(principalText);
+        feedback.textContent = "Principal copied.";
+      } catch {
+        account.open = true;
+        feedback.textContent = "Clipboard access failed. Select and copy the principal below.";
+      }
+    });
     const signOut = element("button", "Sign out");
     signOut.addEventListener("click", async () => {
       if (transactionPipeline.state === "in-flight") {
@@ -324,7 +338,7 @@ export function createApplication({
       }
       renderCurrent();
     });
-    panel.append(copy, signOut);
+    panel.append(copy, signOut, feedback, account);
     return panel;
   }
 
@@ -370,7 +384,18 @@ export function createApplication({
     brand.className = "site-brand";
     brand.href = "#";
     brand.append(brandIcon(), element("span", "DENDRITE"));
-    nav.append(brand, authenticationPanel());
+    nav.append(brand);
+    if (currentView !== "landing") {
+      const journeys = element("div", undefined, "journey-links");
+      for (const [label, route] of [["Check neuron", "#"], ["Create", "#/create"], ["My creations", "#/resume"]]) {
+        const link = element("a", label);
+        link.href = route;
+        if (location.hash === route) link.setAttribute("aria-current", "page");
+        journeys.append(link);
+      }
+      nav.append(journeys);
+    }
+    nav.append(authenticationPanel());
     return nav;
   }
 
@@ -467,19 +492,33 @@ export function createApplication({
 
   function renderLanding() {
     currentView = "landing";
+    document.title = "Dendrite · NNS neuron checker";
     clear(root);
     appendChrome();
     root.append(
       element("h1", "Dendrite"),
-      element("p", "Check an NNS neuron against the NNS Dendrite Standard."),
+      element("p", "Check how an NNS neuron is configured and who can manage it under the Dendrite Standard."),
     );
     const form = document.createElement("form");
     const label = element("label", "NNS neuron ID ");
     const input = document.createElement("input");
-    const button = element("button", "Check neuron");
+    const button = element("button", "Check neuron", "button-primary");
+    const guidance = element("p", "", "search-error");
+    guidance.id = "neuron-search-error";
+    guidance.setAttribute("role", "status");
     input.name = "neuron";
     input.inputMode = "numeric";
     input.required = true;
+    input.setAttribute("aria-describedby", guidance.id);
+    input.addEventListener("input", () => {
+      input.setCustomValidity("");
+      input.setAttribute("aria-invalid", "false");
+      guidance.textContent = "";
+    });
+    input.addEventListener("invalid", () => {
+      input.setAttribute("aria-invalid", "true");
+      guidance.textContent = input.validity.valueMissing ? "Enter a neuron ID." : input.validationMessage;
+    });
     label.append(input);
     form.append(label, button);
     form.addEventListener("submit", (event) => {
@@ -492,19 +531,16 @@ export function createApplication({
         input.reportValidity();
       }
     });
-    root.append(
-      form,
-      element("p", "Committed topics use selected managers; known uncommitted topics use alpha-vote, omega-vote, or omega-reject, while committed delegates follow omega-reject exactly."),
-      resources(),
-    );
+    root.append(form, guidance);
     const creationLinks = element("p", undefined, "creation-entry");
-    const create = element("a", "Create a Dendrite"), resume = element("a", "My creations");
+    const create = element("a", "Create a Dendrite"), resume = element("a", "Resume or recover a creation");
     create.href = "#/create"; resume.href = "#/resume";
     creationLinks.append(create, document.createTextNode(" · "), resume);
-    root.append(creationLinks);
+    root.append(creationLinks, resources());
   }
 
   function renderCreation() {
+    document.title = location.hash === "#/resume" ? "My creations · Dendrite" : "Create a Dendrite";
     clear(root);
     appendChrome();
     creationContainer = document.createElement("div");
@@ -554,6 +590,7 @@ export function createApplication({
     preliminaryOperation = owner;
     if (!ownsOperation(owner, preliminaryOperation)) return;
     currentView = "loading";
+    document.title = `Neuron ${id} · Dendrite`;
     preliminaryLoading = true;
     preliminaryError = undefined;
     clear(root);
@@ -578,7 +615,16 @@ export function createApplication({
       currentPreliminaryReport = undefined;
       currentPreliminaryProvenance = undefined;
       currentPreliminaryNeuronId = undefined;
-      preliminaryError = errorMessage(error);
+      preliminaryError = ({
+        NoPublicData: "Governance returned no public data for this neuron ID. Check the ID or retry.",
+        InvalidSnapshot: "Governance did not supply a usable observation time. Retry to request a fresh response.",
+        Transport: "The Governance request could not reach the network. Check your connection and retry.",
+        Unverified: "The Governance response could not be verified. Retry to request fresh evidence.",
+        InvalidResponse: "Governance returned invalid or contradictory evidence. Retry to request fresh evidence.",
+        DecodeFailed: "The Governance response could not be read using this release’s supported format.",
+        ResponseTooLarge: "The Governance response exceeded the supported evidence limits.",
+        Rejected: "The Governance request failed. Retry to request new evidence.",
+      })[error?.lookupCause] ?? errorMessage(error);
       currentView = "error";
       clear(root);
       appendChrome();
@@ -586,7 +632,15 @@ export function createApplication({
       showError(root, preliminaryError);
       const retry = element("button", "Retry");
       retry.addEventListener("click", () => loadNeuron(id));
-      root.append(retry, resources());
+      const checkAnother = element("a", "Check another neuron");
+      checkAnother.href = "#";
+      root.append(retry, " ", checkAnother);
+      if (error?.lookupCause && error.message) {
+        const diagnostics = element("details");
+        diagnostics.append(element("summary", "Technical details"), element("p", errorMessage(error)));
+        root.append(diagnostics);
+      }
+      root.append(resources());
     } finally {
       if (preliminaryOperation === owner) {
         preliminaryOperation = undefined;

@@ -123,6 +123,8 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   }
   await page.setViewport({width:1440,height:900});
   await page.evaluate(()=>location.hash='#/create');
+  await page.waitForSelector('[name=creation-profile]');
+  await page.select('[name=creation-profile]','RecoverableTest');
   await page.waitForFunction(()=>document.querySelector('[name=manager-choice]')?.value==='11',{timeout:60000});
   await visible('Continue to cost review',true);await heading('Review setup costs');await idle();
   await page.screenshot({path:`${directory}/creation-guided-desktop.png`});

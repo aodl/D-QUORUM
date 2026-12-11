@@ -35,7 +35,7 @@ export const RULE_TITLES = Object.freeze({
   "DENDRITE-CONTROL-002": "Controller canister has no installed code",
   "DENDRITE-CONTROL-003": "No principal controls the controller canister",
   "DENDRITE-CONTROL-004": "Neuron has no hotkeys",
-  "DENDRITE-CONTROL-005": "Required not_for_profit setting is false",
+  "DENDRITE-CONTROL-005": "Governance restricts manager-proposed disbursement",
   "DENDRITE-NM-001": "There are 5–15 managers",
   "DENDRITE-NM-002": "Manager list contains no duplicates",
   "DENDRITE-NM-003": "Neuron is not its own manager",
@@ -61,7 +61,7 @@ export const RULE_DESCRIPTIONS = Object.freeze({
   "DENDRITE-CONTROL-002": "The controller canister must have no installed Wasm module.",
   "DENDRITE-CONTROL-003": "The controller canister must have no controllers.",
   "DENDRITE-CONTROL-004": "The target raw hotkey list must be empty.",
-  "DENDRITE-CONTROL-005": "The neuron must have not_for_profit = false. Governance permissions must still be assessed for each command; this is not a universal dissolution or economic-operation lock.",
+  "DENDRITE-CONTROL-005": "With not_for_profit set to false, managers cannot use a Neuron Management proposal to disburse the stake. Start dissolution is a separate Governance command.",
   "DENDRITE-NM-001": "Neuron Management must contain between five and fifteen managers.",
   "DENDRITE-NM-002": "The raw manager identifiers must be distinct.",
   "DENDRITE-NM-003": "The target must not list itself as a manager.",
@@ -111,7 +111,11 @@ export const shortPrincipal = (principal) => {
   const value = principalText(principal);
   return value.length <= 17 ? value : `${value.slice(0, 7)}…${value.slice(-7)}`;
 };
-const checkedAtUtc = (seconds) => BigInt(seconds) > 0n ? new Date(Number(seconds) * 1000).toISOString() : "Unavailable";
+const checkedAtUtc = (seconds) => {
+  const timestamp = BigInt(seconds);
+  return timestamp > 0n && timestamp <= 8_640_000_000_000n
+    ? new Date(Number(timestamp) * 1000).toISOString() : "Unavailable";
+};
 const elapsedDaysHours = (checkedAt, refreshedAt) => {
   const elapsed = BigInt(checkedAt) - BigInt(refreshedAt);
   if (elapsed < 0n) return "Unavailable";
@@ -147,12 +151,12 @@ function copyButton(value, label, copyText, announcer) {
   button.append(icon);
   button.addEventListener("click", async () => {
     try {
-      await copyText?.(String(value));
+      await copyText(String(value));
       button.classList?.add?.("copy-complete");
       announceCopy(announcer, String(value));
       globalThis.setTimeout?.(() => button.classList?.remove?.("copy-complete"), 1_500);
     } catch {
-      if (announcer) announcer.textContent = "Copy failed";
+      if (announcer) announcer.textContent = "Clipboard access failed. Select and copy the value directly.";
     }
   });
   return button;
@@ -568,14 +572,17 @@ function collapsedRuleSupport(report, rule, verificationKind, provenance) {
 function renderRuleRows(report, rule, verificationKind, provenance, copyText, announcer) {
   const status = variantName(rule.status);
   const summaryRow = document.createElement("tr");
+  summaryRow.setAttribute("role", "row");
   summaryRow.className = `rule-summary-row rule-${status.toLowerCase()}`;
   summaryRow.setAttribute("data-status", status);
   summaryRow.setAttribute("data-rule-id", rule.rule_id);
   const detailRow = document.createElement("tr");
+  detailRow.setAttribute("role", "row");
   detailRow.className = "rule-detail-row";
   detailRow.hidden = true;
   detailRow.id = disclosureId("rule-detail");
   const disclosureCell = document.createElement("td");
+  disclosureCell.setAttribute("role", "cell");
   disclosureCell.className = "rule-disclosure-cell";
   const toggle = document.createElement("button");
   toggle.className = "button-disclosure rule-toggle";
@@ -587,6 +594,7 @@ function renderRuleRows(report, rule, verificationKind, provenance, copyText, an
   chevron.setAttribute("aria-hidden", "true");
   toggle.append(chevron);
   const ruleCell = document.createElement("th");
+  ruleCell.setAttribute("role", "rowheader");
   ruleCell.className = "rule-name-cell";
   ruleCell.setAttribute("scope", "row");
   const summary = document.createElement("div");
@@ -596,11 +604,13 @@ function renderRuleRows(report, rule, verificationKind, provenance, copyText, an
   if (support) summary.append(element("p", support, "rule-reason"));
   ruleCell.append(summary);
   const statusCell = document.createElement("td");
+  statusCell.setAttribute("role", "cell");
   statusCell.className = "rule-result-cell";
   statusCell.append(statusNode(rule, verificationKind));
   disclosureCell.append(toggle);
   summaryRow.append(disclosureCell, ruleCell, statusCell);
   const detailCell = document.createElement("td");
+  detailCell.setAttribute("role", "cell");
   detailCell.colSpan = 3;
   detailCell.setAttribute("colspan", "3");
   detailCell.append(aggregateRuleDetails(report, rule, verificationKind, provenance, copyText, announcer));
@@ -640,6 +650,12 @@ function renderRules(report, verificationKind, provenance, copyText, announcer) 
   const groupSections = [];
   const aggregatedRules = aggregateRules(report.rules);
   const totalSummary = summarizeRuleStatuses(aggregatedRules, verificationKind);
+  const conditional = Object.keys(RULE_TITLES).filter(id => /^DENDRITE-COMMIT-00[123]$/.test(id));
+  const applicable = new Set(aggregatedRules.map(rule => rule.rule_id));
+  const missingConditional = conditional.filter(id => !applicable.has(id)).length;
+  if (report.target?.length && !report.committed_topics?.length && missingConditional > 0) {
+    section.append(element("p", `${totalSummary.totalDistinctRules} of ${Object.keys(RULE_TITLES).length} Standard rules evaluated. ${missingConditional} delegate requirements do not apply because no committed topics are configured.`, "muted"));
+  }
   for (const rule of aggregatedRules) {
     const group = canonicalGroup(rule.rule_id);
     let current = groupSections[groupSections.length - 1];
@@ -653,8 +669,11 @@ function renderRules(report, verificationKind, provenance, copyText, announcer) 
       groupSection.append(heading, content);
       const table = document.createElement("table");
       table.className = "rule-table";
+      table.setAttribute("role", "table");
       const head = document.createElement("thead");
+      head.setAttribute("role", "rowgroup");
       const tableHeading = document.createElement("tr");
+      tableHeading.setAttribute("role", "row");
       const disclosureHeading = element("th", "");
       disclosureHeading.setAttribute("scope", "col");
       disclosureHeading.setAttribute("aria-label", "Details");
@@ -665,6 +684,7 @@ function renderRules(report, verificationKind, provenance, copyText, announcer) 
       tableHeading.append(disclosureHeading, ruleHeading, resultHeading);
       head.append(tableHeading);
       const body = document.createElement("tbody");
+      body.setAttribute("role", "rowgroup");
       table.append(head, body);
       content.append(table);
       list.append(groupSection);
@@ -719,7 +739,7 @@ function renderRules(report, verificationKind, provenance, copyText, announcer) 
     ...(totalSummary.Pass ? [{ key: "Pass", count: totalSummary.Pass, label: "pass", icon: "✓", kind: "pass" }] : []),
     ...(totalSummary.Fail ? [{ key: "Fail", count: totalSummary.Fail, label: "fail", icon: "×", kind: "fail" }] : []),
     ...(totalSummary.Indeterminate ? [{
-      key: "Indeterminate", count: totalSummary.Indeterminate, label: "undetermined", icon: "?", kind: "indeterminate",
+      key: "Indeterminate", count: totalSummary.Indeterminate, label: "indeterminate", icon: "?", kind: "indeterminate",
     }] : []),
     ...(totalSummary.Warning ? [{
       key: "Warning", count: totalSummary.Warning, label: "warning", icon: "!", kind: "warning",
@@ -904,12 +924,21 @@ function rawReportCopy(report, copyText, announcer) {
   copy.append(icon);
   copy.addEventListener("click", async () => {
     try {
-      await copyText?.(json);
+      await copyText(json);
       copy.classList?.add?.("copy-complete");
       if (announcer) announcer.textContent = "Raw report copied";
       globalThis.setTimeout?.(() => copy.classList?.remove?.("copy-complete"), 1_500);
     } catch {
-      if (announcer) announcer.textContent = "Copy failed";
+      if (announcer) announcer.textContent = "Clipboard access failed. The raw report is available to select manually.";
+      if (!line.querySelector?.("textarea")) {
+        const text = element("textarea");
+        text.readOnly = true;
+        text.value = json;
+        text.setAttribute("aria-label", "Raw report JSON");
+        line.append(text);
+        text.focus();
+        text.select();
+      }
     }
   });
   line.append(element("span", "Raw Report"), copy);
@@ -952,15 +981,22 @@ export function renderReport(root, viewModel, options = {}) {
   const freshness = refreshedAt === undefined
     ? "Unavailable"
     : elapsedDaysHours(report.checked_at_timestamp_seconds, refreshedAt);
+  const remaining = target?.dissolve_delay_seconds?.[0];
+  const dissolving = target?.dissolving?.[0];
+  const lock = dissolving === undefined ? "Unavailable" : dissolving ? "Dissolving" : remaining === 0n ? "Dissolved" : "Locked";
   const freshnessValue = element("span", freshness);
   if (refreshedAt !== undefined) freshnessValue.title = checkedAtUtc(refreshedAt);
   metrics.append(
-    metric("Dissolve delay", formatDuration(optional(target?.dissolve_delay_seconds))),
-    metric("Dissolving state", target?.dissolving?.length ? (target.dissolving[0] ? "Dissolving" : "Locked") : "Unavailable"),
+    metric(dissolving ? "Remaining dissolve delay" : "Dissolve delay", formatDuration(remaining ?? "Unavailable")),
+    metric("Lock state", lock),
     metric("Effective stake", formatIcp(optional(target?.effective_stake_e8s))),
     metric("Hotkeys", target ? String(target.hot_keys.length) : "Unavailable"),
     metric("Voting-power freshness", freshnessValue),
   );
+  if (dissolving && remaining !== undefined) {
+    const unlock = checkedAtUtc(BigInt(report.checked_at_timestamp_seconds) + BigInt(remaining));
+    if (unlock !== "Unavailable") metrics.append(metric("Dissolves at (UTC)", unlock));
+  }
   header.append(metrics);
   if (known?.links?.length) {
     const links = document.createElement("div");

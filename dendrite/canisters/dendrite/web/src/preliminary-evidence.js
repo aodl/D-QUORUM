@@ -93,7 +93,20 @@ function normalizeKnownData(value, id, _interpretCommittedTopics) {
   };
 }
 
-function normalizeNeuron(raw) {
+function normalizeDissolution(state, observedAt, age) {
+  const keys = Object.keys(state ?? {});
+  if (keys.length !== 1) return {};
+  const maximum = (1n << 64n) - 1n;
+  const kind = keys[0], value = state[kind];
+  if (typeof value !== "bigint" || value < 0n || value > maximum) return {};
+  if (kind === "DissolveDelaySeconds" && value > 0n) return { dissolveDelaySeconds: value, dissolving: false };
+  if (kind !== "WhenDissolvedTimestampSeconds" || observedAt <= 0n || observedAt > maximum || age !== maximum) return {};
+  return value > observedAt
+    ? { dissolveDelaySeconds: value - observedAt, dissolving: true }
+    : { dissolveDelaySeconds: 0n, dissolving: false };
+}
+
+function normalizeNeuron(raw, observedAt) {
   const id = BigInt(opt(raw?.id)?.id ?? 0);
   if (id === 0n) throw new PreliminaryEvidenceError("InvalidResponse", "full neuron has a missing or zero ID");
   if (!Array.isArray(raw.hot_keys) || raw.hot_keys.length > LIMITS.hotKeys) {
@@ -121,19 +134,17 @@ function normalizeNeuron(raw) {
   const maturity = BigInt(opt(raw.staked_maturity_e8s_equivalent) ?? 0n);
   const maximum = (1n << 64n) - 1n;
   if (mintedStakeE8s + maturity > maximum) throw new PreliminaryEvidenceError("InvalidResponse", "neuron stake arithmetic is contradictory", [id]);
-  const dissolve = opt(raw.dissolve_state);
-  const dissolveName = dissolve ? Object.keys(dissolve)[0] : undefined;
   const refreshed = opt(raw.voting_power_refreshed_timestamp_seconds);
   return {
     id,
     controller: opt(raw.controller),
+    visibility: opt(raw.visibility),
     // list_neurons deliberately omits known_neuron_data. It is never evidence
     // for known-neuron status; get_neuron_info is merged later.
     knownData: undefined,
     hotKeys: [...raw.hot_keys],
     notForProfit: Boolean(raw.not_for_profit),
-    dissolveDelaySeconds: dissolveName === "DissolveDelaySeconds" ? BigInt(dissolve.DissolveDelaySeconds) : undefined,
-    dissolving: dissolveName === "WhenDissolvedTimestampSeconds" ? true : dissolveName === "DissolveDelaySeconds" ? false : undefined,
+    ...normalizeDissolution(opt(raw.dissolve_state), observedAt, raw.aging_since_timestamp_seconds),
     effectiveStakeE8s: mintedStakeE8s + maturity,
     mintedStakeE8s,
     votingPowerRefreshedTimestampSeconds: refreshed === undefined ? undefined : BigInt(refreshed),
@@ -169,7 +180,7 @@ export function validateListNeuronsBatch(requestedIds, response, { target = fals
   const neurons = new Map();
   let unknownCommittedTopics = 0;
   for (const raw of response.full_neurons) {
-    const neuron = normalizeNeuron(raw);
+    const neuron = normalizeNeuron(raw, infos.get(idKey(opt(raw.id)?.id ?? 0n))?.retrievedAtTimestampSeconds ?? 0n);
     const key = idKey(neuron.id);
     if (!expected.has(key)) throw new PreliminaryEvidenceError("InvalidResponse", "response contains an unexpected full-neuron ID", requested);
     if (neurons.has(key)) throw new PreliminaryEvidenceError("InvalidResponse", "response contains duplicate full-neuron IDs", requested);
@@ -180,7 +191,7 @@ export function validateListNeuronsBatch(requestedIds, response, { target = fals
     const id = idKey(requested[0]);
     if (neurons.has(id)) {
       const retrieved = infos.get(id)?.retrievedAtTimestampSeconds ?? 0n;
-      if (retrieved === 0n) throw new PreliminaryEvidenceError("InvalidResponse", "target NNS snapshot timestamp is unavailable", requested);
+      if (retrieved === 0n) throw new PreliminaryEvidenceError("InvalidSnapshot", "target NNS snapshot timestamp is unavailable", requested);
       const refreshed = neurons.get(id).votingPowerRefreshedTimestampSeconds;
       if (refreshed !== undefined && refreshed > retrieved) {
         throw new PreliminaryEvidenceError("InvalidResponse", "target voting-power refresh timestamp is later than its NNS snapshot", requested);
@@ -415,6 +426,9 @@ export async function collectPreliminaryEvidence(neuronId, loader, controllerRea
     const failure = classifySourceFailure(error, [targetId]);
     return {
       nowSeconds: 0n,
+      lookupFailure: error?.kind === "InvalidSnapshot" ? "InvalidSnapshot" :
+        error?.name === "TrustError" ? "Unverified" :
+        error?.name === "NetworkError" || error?.name === "TransportError" ? "Transport" : failure.kind,
       target: { kind: "Unavailable" },
       dependencies: new Map(),
       controller: undefined,

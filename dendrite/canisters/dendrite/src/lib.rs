@@ -195,7 +195,7 @@ fn neuron_collections_within_bounds(neuron: &Neuron) -> bool {
 
 fn normalize_neuron(
     neuron: Neuron,
-    _interpret_committed_topics: bool,
+    observed_at: u64,
 ) -> Result<(NeuronEvidence, usize), &'static str> {
     let id = neuron.id.as_ref().map_or(0, |id| id.id);
     let followees = neuron
@@ -204,9 +204,16 @@ fn normalize_neuron(
         .map(|(topic, ids)| (topic, ids.followees.into_iter().map(|id| id.id).collect()))
         .collect();
     let (dissolve_delay_seconds, dissolving) = match neuron.dissolve_state {
-        Some(DissolveState::DissolveDelaySeconds(delay)) => (Some(delay), Some(false)),
-        Some(DissolveState::WhenDissolvedTimestampSeconds(_)) => (None, Some(true)),
-        None => (None, None),
+        Some(DissolveState::DissolveDelaySeconds(delay)) if delay > 0 => (Some(delay), Some(false)),
+        Some(DissolveState::WhenDissolvedTimestampSeconds(unlock))
+            if observed_at > 0 && neuron.aging_since_timestamp_seconds == u64::MAX =>
+        {
+            (
+                Some(unlock.saturating_sub(observed_at)),
+                Some(unlock > observed_at),
+            )
+        }
+        _ => (None, None),
     };
     let minted_stake_e8s = neuron
         .cached_neuron_stake_e8s
@@ -286,7 +293,7 @@ struct ValidatedBatch {
 fn validate_list_neurons_batch(
     requested_ids: &[u64],
     response: ListNeuronsResponse,
-    interpret_committed_topics: bool,
+    _interpret_committed_topics: bool,
 ) -> Result<ValidatedBatch, SourceFailure> {
     if requested_ids.is_empty() || requested_ids.len() > 50 {
         return Err(invalid_failure(
@@ -339,7 +346,10 @@ fn validate_list_neurons_batch(
                 affected_neuron_ids: requested_ids.to_vec(),
             });
         }
-        let (neuron, unknown) = normalize_neuron(raw, interpret_committed_topics)
+        let observed_at = neuron_infos
+            .get(&id)
+            .map_or(0, |info| info.retrieved_at_timestamp_seconds);
+        let (neuron, unknown) = normalize_neuron(raw, observed_at)
             .map_err(|message| invalid_failure(message, requested_ids))?;
         if normalized.insert(id, neuron).is_some() {
             return Err(invalid_failure(
@@ -787,6 +797,51 @@ mod tests {
             potential_voting_power: Some(10),
         }
     }
+    #[test]
+    fn dissolution_uses_the_matching_governance_observation() {
+        use DissolveState::{DissolveDelaySeconds as Delay, WhenDissolvedTimestampSeconds as At};
+        use dendrite_types::MAX_DISSOLVE_DELAY_SECONDS as STANDARD;
+        for (state, observed, age, delay, dissolving) in [
+            (Some(Delay(STANDARD)), 100, 1, Some(STANDARD), Some(false)),
+            (
+                Some(Delay(STANDARD - 1)),
+                100,
+                1,
+                Some(STANDARD - 1),
+                Some(false),
+            ),
+            (
+                Some(Delay(STANDARD + 1)),
+                100,
+                1,
+                Some(STANDARD + 1),
+                Some(false),
+            ),
+            (Some(At(101)), 100, u64::MAX, Some(1), Some(true)),
+            (Some(At(100)), 100, u64::MAX, Some(0), Some(false)),
+            (Some(At(99)), 100, u64::MAX, Some(0), Some(false)),
+            (None, 100, 1, None, None),
+            (Some(Delay(0)), 100, 1, None, None),
+            (Some(At(101)), 100, 1, None, None),
+            (Some(At(101)), 0, u64::MAX, None, None),
+            (
+                Some(At(u64::MAX)),
+                1,
+                u64::MAX,
+                Some(u64::MAX - 1),
+                Some(true),
+            ),
+        ] {
+            let mut raw = raw_neuron(42, vec![]);
+            raw.dissolve_state = state;
+            raw.aging_since_timestamp_seconds = age;
+            let (neuron, _) = normalize_neuron(raw, observed).unwrap();
+            assert_eq!(
+                (neuron.dissolve_delay_seconds, neuron.dissolving),
+                (delay, dissolving)
+            );
+        }
+    }
     fn opaque_topic_entries(count: usize) -> Vec<Option<ic_clients::Reserved>> {
         vec![Some(ic_clients::Reserved); count]
     }
@@ -921,7 +976,9 @@ mod tests {
 
     #[test]
     fn recognised_topic_graph_remains_bounded_below_the_wire_derived_limit() {
-        let mut target = normalize_neuron(raw_neuron(42, vec![]), true).unwrap().0;
+        let mut target = normalize_neuron(raw_neuron(42, vec![]), 1_000_000)
+            .unwrap()
+            .0;
         target.committed_topics = dendrite_types::RECOGNISED_TOPICS.to_vec();
         for (topic_index, topic) in dendrite_types::RECOGNISED_TOPICS.into_iter().enumerate() {
             target.followees.insert(
@@ -970,7 +1027,7 @@ mod tests {
         target.controller = Some(Principal::from_slice(&[1]));
         target.known_neuron_data.as_mut().unwrap().committed_topics =
             Some(opaque_topic_entries(18));
-        let mut normalized = normalize_neuron(target.clone(), true).unwrap().0;
+        let mut normalized = normalize_neuron(target.clone(), 1_000_000).unwrap().0;
         merge_known_metadata(
             &mut normalized,
             NeuronInfo {

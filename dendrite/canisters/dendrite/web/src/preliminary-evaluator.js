@@ -171,11 +171,12 @@ export function evaluatePreliminary(neuronId, evidence) {
   const concreteTopics = topics.length > 0;
   const known3 = rule("DENDRITE-KNOWN-003", concreteTopics, "at least one concrete committed topic exists");
   rules.push(known3);
-  rules.push(evidencedRule("DENDRITE-LOCK-001", target.dissolving === false,
-    "target is locked and not dissolving",
-    `target is ${target.dissolving === undefined ? "unavailable" : target.dissolving ? "dissolving" : "locked"}`,
-    target.dissolving === undefined ? "dissolving state unavailable" : target.dissolving ? "dissolving" : "locked and not dissolving",
-    "locked and not dissolving"));
+  const lockState = target.dissolving === undefined ? "unavailable" : target.dissolving
+    ? "dissolving" : target.dissolveDelaySeconds === 0n ? "dissolved" : "locked";
+  rules.push(evidencedRule("DENDRITE-LOCK-001", lockState === "locked",
+    "target is locked and not dissolving", `target is ${lockState}`,
+    lockState === "locked" ? "locked and not dissolving" : lockState === "unavailable"
+      ? "dissolving state unavailable" : lockState, "locked and not dissolving"));
   rules.push(evidencedRule("DENDRITE-LOCK-002", target.dissolveDelaySeconds === MAX_DISSOLVE_DELAY_SECONDS,
     "target has the standard maximum dissolve delay",
     `dissolve delay is ${target.dissolveDelaySeconds ?? "unavailable"} seconds; expected ${MAX_DISSOLVE_DELAY_SECONDS} seconds`,
@@ -332,6 +333,12 @@ export function createPreliminaryAnalyzer({ governanceActor, loaderFactory, cont
       loader ??= await createLoader(governanceActor);
       certifiedReader ??= (await import("./certified-canister-state.js")).createCertifiedCanisterStateReader();
       const evidence = await collectPreliminaryEvidence(BigInt(neuronId), loader, certifiedReader);
+      if (evidence.nowSeconds === 0n) {
+        const cause = evidence.target.kind === "ConfirmedMissing" ? "NoPublicData" : evidence.lookupFailure;
+        const error = new Error(evidence.sourceFailures[0]?.message ?? "No observation timestamp accompanied the response.");
+        error.lookupCause = cause ?? "InvalidSnapshot";
+        throw error;
+      }
       const report = evaluatePreliminary(BigInt(neuronId), evidence);
       const knownNeuronNames = [...evidence.dependencies.entries()].flatMap(([id, lookup]) =>
         lookup?.kind === "Found" && lookup.neuron.knownData?.name
@@ -342,7 +349,7 @@ export function createPreliminaryAnalyzer({ governanceActor, loaderFactory, cont
           governanceEvidence: Object.freeze({
             kind: "replica-signed-query",
             canisterId: "rrkah-fqaaa-aaaaa-aaaaq-cai",
-            retrievedAt: evidence.nowSeconds > 0n
+            retrievedAt: evidence.nowSeconds > 0n && evidence.nowSeconds <= 8_640_000_000_000n
               ? new Date(Number(evidence.nowSeconds) * 1_000).toISOString()
               : undefined,
           }),

@@ -2,10 +2,11 @@ import {acknowledgedDefaultIcp,defaultIcpDisclosure} from "./creation-default-ic
 import {element} from "./dom.js";
 import {exactValue,renderExactNnsReview} from "./control-panel.js";
 import {formatE8s} from "./transaction.js";
-import {planJson} from "./creation-plan.js";
+import {planJson,creationSetupIssues} from "./creation-plan.js";
 import {TOPIC_LABELS} from "./compliance-view.js";
 import {conversionCost} from "./creation-cost.js";
 import {parseNeuronId} from "./ids.js";
+import {OMEGA_REJECT_NEURON_ID} from "./preliminary-evidence.js";
 
 const kind=value=>Object.keys(value??{})[0];
 const field=(label,name,value="",type="text")=>{const wrap=element("label",label),input=document.createElement("input");input.name=name;input.type=type;if(type==="checkbox")input.checked=value===true;else input.value=value;wrap.append(input);return {wrap,input};};
@@ -17,17 +18,17 @@ const ids=text=>text.split(",").map(s=>s.trim()).filter(Boolean);
 export function createCreationView({controller,copyText=()=>{},signedIn=()=>false,route=()=>"create",isCurrent=()=>true,owner=()=>undefined}){
   let root,error,copied,voteResult,productionProposer="",proofInput="",typedC="",typedT="",riskConfirmed=false,confirmationStage,editing=false;
   let discovery,catalogue,managerId="",teamManagerId="",idFallback=false,savedCreations,lookupFor,approved=false,working=false,progress,poll;
-  let productionManagers=[],productionTopics=[],productionDelegates={};
+  let productionManagers=[],productionTopics=[],productionDelegates={},managerSearch="",reviewFailed=false,setupIssues=[],managerEvidence;
   const openDetails=new Set();
-  const draft={profile:"RecoverableTest",managers:"",stakeIcp:"2",provisionIcp:"1",provisionCycles:"2000000000000",committedTopics:"4",delegates:"",defaultNeuronId:"18422777432977120264",name:"",description:"",links:"",returnAccount:""};
+  const draft={profile:"",managers:"",stakeIcp:"2",provisionIcp:"1",provisionCycles:"2000000000000",committedTopics:"4",delegates:"",defaultNeuronId:"18422777432977120264",name:"",description:"",links:"",returnAccount:""};
   const c=controller;
-  const act=operation=>async()=>{error=undefined;try{await operation();}catch(e){error=String(e?.message??e).replace(/Consent to (FundProvisioning|ManageBootstrap|CallBootstrap) first\./,"Continue with Internet Identity to authorise setup.").slice(0,1500);}render(root);if(error)root.querySelector?.('[role="alert"]')?.focus();};
+  const act=operation=>async()=>{error=undefined;try{await operation();}catch(e){error=String(e?.message??e).replace(/Consent to (FundProvisioning|ManageBootstrap|CallBootstrap) first\./,"Continue with Internet Identity to authorise setup.").slice(0,1500);}render(root);if(error||setupIssues.length)root.querySelector?.('[role="alert"]')?.focus();};
   function button(label,operation){const b=element("button",label);b.type="button";b.disabled=c.busy;b.addEventListener("click",act(operation));return b;}
   function checkpoint(){return button("Save creation receipt",()=>{download(c.export(),`dendrite-creation-${c.receipt.plan.creation_id}.json`);});}
   function copyValue(label,value){const box=element("div",undefined,"creation-account");box.append(element("p",label),element("code",value),button(`Copy ${label}`,async()=>{await copyText(value);copied=label;}));return box;}
   function account(label,value){const box=section(label);box.append(copyValue("Account owner",value.owner),copyValue("Subaccount",value.subaccount),copyValue("Legacy account identifier",value.legacy));return box;}
   function importPanel(){const box=section("Resume creation"),file=document.createElement("input");file.type="file";file.accept="application/json,.json";file.name="creation-receipt";file.setAttribute("aria-label","Import creation receipt");
-    const limited=field(" Recovery only: I retain sole P control of the approved installed C and need fixed-account recovery of its already claimed public neuron. This resume path offers no provisioning, plan edits or finalisation; P still has normal canister-controller authority.","creation-recovery-only",false,"checkbox");
+    const limited=field(" Recovery only: I am the original creator and still solely control the verified canister. I need to recover funds from its already claimed public neuron to the original fixed account. This route cannot provision, change the plan or finalise. My normal controller authority remains.","creation-recovery-only",false,"checkbox");
     file.addEventListener("change",act(async()=>{if(!file.files?.length)return;if(file.files[0].size>524288)throw Error("Receipt exceeds its size bound.");const json=await file.files[0].text();if(limited.input.checked)await c.import(json,{recoveryOnly:true,confirmed:true});else await c.import(json);}));
     box.append(element("p","Use a recovery file from this creation and sign in as its original creator."),file,details("Recovery-only options",limited.wrap));return box;}
   function teamVotePanel(){if(!c.teamVote)return document.createElement("div");const box=element("div"),file=document.createElement("input");file.type="file";file.accept="application/json,.json";file.name="creation-team-receipt";
@@ -44,7 +45,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     return box;
   }
   function planForm(){const form=document.createElement("form"),profile=document.createElement("select");profile.name="creation-profile";
-    for(const [value,label]of[["RecoverableTest","Recoverable test neuron — one manager"],["ProductionCandidate","Production Dendrite candidate — register first"]]){const option=element("option",label);option.value=value;profile.append(option);}profile.value=draft.profile;profile.disabled=editing;
+    for(const [value,label]of[["","Choose a creation type"],["RecoverableTest","Recoverable test neuron — one manager"],["ProductionCandidate","Production Dendrite candidate — register first"]]){const option=element("option",label);option.value=value;profile.append(option);}profile.value=draft.profile;profile.disabled=editing;
     const profileLabel=element("label","Creation profile");profileLabel.append(profile);form.append(profileLabel);profile.addEventListener("change",()=>{draft.profile=profile.value;render(root);});
     const production=draft.profile==="ProductionCandidate";
     form.append(element("p",production?"Requires 5–15 distinct public known managers, reviewed committed delegates, the Standard's two-year non-dissolving lock, registration and a real management quorum before finalisation.":"Requires one distinct public known manager, which may be your own. The pinned protocol initially locks the claimed neuron for seven days. It stays NonCompliant and recoverable; irreversible finalisation is unavailable."));
@@ -74,50 +75,100 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
   }
   function guidedForm(){
     const form=element("form",undefined,"creation-card"),production=draft.profile==="ProductionCandidate";
-    if(!editing)form.append(selectField("Creation type","creation-profile",[["RecoverableTest","Recoverable test"],["ProductionCandidate","Production candidate"]],draft.profile,value=>{draft.profile=value;}));
-    form.append(element("p",production?"Production requires 5–15 known managers, a two-year lock, public registration, and manager approval before finalisation.":"Your test stays recoverable. Once you start dissolution, withdrawing the stake takes seven days."));
+    if(!editing)form.append(selectField("Creation type","creation-profile",[["","Choose a creation type"],["ProductionCandidate","Production Dendrite"],["RecoverableTest","Recoverable test"]],draft.profile,value=>{draft.profile=value;}));
+    if(!draft.profile){
+      form.append(element("p","Production aims to meet the Standard. It requires managers, a two-year lock, public registration and irreversible finalisation."),
+        element("p","A recoverable test intentionally falls outside the Standard and retains recovery authority."));
+      return form;
+    }
+    form.append(element("p",production?"Production requires 5–15 public known managers, a two-year lock, public registration, and independent manager approval.":"The test intentionally remains outside the Standard. Once you start dissolution, withdrawing the stake takes seven days."));
     if(!signedIn()){form.append(element("p","Sign in with Internet Identity to find your manager neurons."));return form;}
     const known=discovery?.managers??[],choices=known.map(m=>[m.id,`${m.name} · ${m.id}`]);
     if(!discovery)form.append(element("p","Looking for your eligible managers…","status"));
     if(discovery&&!discovery.complete)form.append(element("p","Manager discovery is incomplete. Enter a manager ID if you do not see yours."));
     if(production){
       const names=new Map([...(catalogue??[]),...known].map(m=>[m.id,m.name]));
-      const selectable=[...names].map(([id,name])=>[id,`${name} · ${id}`]);
-      form.append(selectField("Add a known manager","production-manager",[["","Choose a manager"],...selectable.filter(([id])=>!productionManagers.includes(id))],"",value=>{if(value&&productionManagers.length<15)productionManagers.push(value);}));
+      const search=field("Find a manager by name or neuron ID","manager-search",managerSearch,"search");
+      const usable=[...names].filter(([id])=>!productionManagers.includes(id));
+      const results=selectField("Add a known manager","production-manager",[["","Choose a manager"]],"",value=>{if(value&&productionManagers.length<15){productionManagers.push(value);managerEvidence=undefined;}});
+      const choices=results.children[0];
+      const updateChoices=()=>{
+        const query=managerSearch.trim().toLowerCase();
+        choices.replaceChildren();
+        for(const [id,label] of [["","Choose a manager"],...usable.filter(([id,name])=>/^\d+$/.test(query)?id===query:name.toLowerCase().includes(query)).map(([id,name])=>[id,`${name} · ${id}`])]){
+          const option=element("option",label);option.value=id;choices.append(option);
+        }
+      };
+      search.input.addEventListener("input",()=>{managerSearch=search.input.value;updateChoices();});
+      updateChoices();
+      form.append(search.wrap,results,element("p",`${productionManagers.length} managers selected. ${productionManagers.length<5?"Select at least 5.":"Up to 15 permitted."}`));
+      if(catalogue&&!catalogue.length)form.append(element("p","The catalogue returned no known managers. Enter an exact ID or reload to check again."));
       const manual=field("Manager neuron ID","production-manager-id");
       const byId=element("div");
       byId.append(manual.wrap,button("Add manager by ID",()=>{
         const id=String(parseNeuronId(manual.input.value));
-        if(!productionManagers.includes(id)&&productionManagers.length<15)productionManagers.push(id);
+        if(!productionManagers.includes(id)&&productionManagers.length<15){productionManagers.push(id);managerEvidence=undefined;}
       }));
       form.append(details("Enter a manager ID",byId));
       const selected=element("ul",undefined,"creation-manager-list");
       for(const id of productionManagers){
         const name=names.get(id)??id;
         const item=element("li");
-        const remove=button("Remove",()=>{productionManagers=productionManagers.filter(m=>m!==id);for(const topic of productionTopics)productionDelegates[topic]=(productionDelegates[topic]??[]).filter(m=>m!==id);});
+        const remove=button("Remove",()=>{productionManagers=productionManagers.filter(m=>m!==id);managerEvidence=undefined;for(const topic of productionTopics)productionDelegates[topic]=(productionDelegates[topic]??[]).filter(m=>m!==id);});
         remove.setAttribute("aria-label",`Remove ${name}`);
-        item.append(element("span",name),remove);
+        const description=element("div");
+        const evidence=managerEvidence?.get(id);
+        const catalogueStatus=names.has(id)?"Listed as a known neuron.":"Known registration has not been confirmed.";
+        const authority=evidence?.authority??known.find(m=>m.id===id)?.role??"No account authority confirmed.";
+        description.append(element("span",name),element("p",id),element("p",catalogueStatus),element("p",authority));
+        if(managerEvidence)description.append(element("p",evidence?"Public Governance record available.":"Public Governance record unavailable."));
+
+        item.append(description,remove);
         selected.append(item);
       }
-      if(productionManagers.length)form.append(selected);
+      if(productionManagers.length){
+        form.append(selected);
+        if(c.managerEvidence)form.append(button("Check manager evidence",async()=>{
+          const requested=[...productionManagers],account=owner();
+          const evidence=await c.managerEvidence(requested);
+          if(owner()===account&&String(productionManagers)===String(requested))managerEvidence=evidence;
+        }));
+      }
       const topics=new Map([...TOPIC_LABELS].filter(([topic])=>topic>1));
       form.append(selectField("Add a committed topic","add-topic",[["","Choose a topic"],...[...topics].filter(([t])=>!productionTopics.includes(t)).map(([t,n])=>[String(t),n])],"",value=>{if(value)productionTopics.push(Number(value));}));
+      form.append(element("p","Known registration, account authority and consent are separate. Each participating manager must authorise their own action."));
+      form.append(element("p","For each committed topic, choose at least three of your managers. Each delegate must follow only Omega-reject on that topic."));
       for(const topic of productionTopics){
         const group=element("fieldset");
-        group.append(element("legend",`${topics.get(topic)} delegates`));
+        group.append(element("legend",`${topics.get(topic)} delegates`),element("p",`${productionDelegates[topic]?.length??0} of at least 3 selected.`));
         for(const id of productionManagers){
           const available=productionDelegates[topic]??[];
           const f=field(names.get(id)??id,`delegate-${topic}-${id}`,available.includes(id),"checkbox");
           f.input.addEventListener("change",()=>{productionDelegates[topic]=f.input.checked?[...available,id]:available.filter(m=>m!==id);render(root);});
-          group.append(f.wrap);
+          const followees=managerEvidence?.get(id)?.followees.get(topic);
+          const readiness=followees===undefined&&!managerEvidence?"Following not checked."
+            : !managerEvidence?.has(id)?"Public following evidence unavailable."
+            : followees?.length===1&&followees[0]===OMEGA_REJECT_NEURON_ID?"Follows only Omega-reject."
+            :"Does not follow only Omega-reject.";
+          const hint=element("span",readiness,"field-guidance");hint.id=`readiness-${topic}-${id}`;
+          f.input.setAttribute("aria-describedby",hint.id);
+          f.wrap.append(hint);group.append(f.wrap);
         }
         group.append(button(`Remove ${topics.get(topic)}`,()=>{productionTopics=productionTopics.filter(t=>t!==topic);delete productionDelegates[topic];}));
         form.append(group);
       }
       form.append(selectField("Default for other topics","defaultNeuronId",[["2947465672511369","Alpha vote"],["18363645821499695760","Omega vote"],["18422777432977120264","Omega reject"]],draft.defaultNeuronId,value=>{draft.defaultNeuronId=value;}));
-      for(const [label,name] of [["Known neuron name","name"],["Description","description"],["Links (HTTPS, comma separated)","links"]]){
-        const f=field(label,name,draft[name]);f.input.addEventListener("input",()=>{draft[name]=f.input.value;});form.append(f.wrap);
+      form.append(element("p","Other topics use the single selected neuron as their followee. Alpha-vote, Omega-vote and Omega-reject are separate registered neurons."));
+      for(const [label,name,hint] of [["Known neuron name","name","Required. Up to 200 UTF-8 bytes."],["Description (optional)","description","Up to 3,000 UTF-8 bytes."],["Links (optional)","links","Up to 10 HTTPS links, comma separated. Each can use up to 100 UTF-8 bytes."]]){
+        const f=field(label,name,draft[name]);
+        if(name==="description"){
+          f.input.remove();
+          f.input=element("textarea");f.input.name=name;f.input.rows=4;f.input.value=draft[name];f.wrap.append(f.input);
+        }
+        const guidance=element("span",hint,"field-guidance");guidance.id=`setup-hint-${name}`;
+        f.input.setAttribute("aria-describedby",guidance.id);
+        f.input.addEventListener("input",()=>{draft[name]=f.input.value;});
+        f.wrap.append(guidance);form.append(f.wrap);
       }
     }else if(choices.length&&!idFallback){
       form.append(selectField("Manager","manager-choice",[["","Choose a manager"],...choices],managerId,id=>{managerId=id;}),button("Enter a manager ID",()=>{idFallback=true;managerId="";}));
@@ -131,21 +182,46 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     const returnOptions=element("div");
     returnOptions.append(element("p","By default, withdrawals go to the ICP account for this Dendrite sign-in. To use a wallet you already control, enter its ICP account identifier."),destination.wrap);
     if(!editing)form.append(details("Choose a different withdrawal account",returnOptions));
-    const proceed=element("button",editing?"Review changes":"Continue to cost review","button-primary");
+    const proceed=element("button",editing?"Review changes":reviewFailed?"Retry cost check":"Continue to cost review","button-primary");
     proceed.disabled=c.busy;
+    if(setupIssues.length){
+      const summary=element("div",undefined,"error");summary.setAttribute("role","alert");summary.tabIndex=-1;
+      summary.append(element("p","Review these setup choices"));
+      const list=element("ul");
+      for(const [index,issue] of setupIssues.entries()){
+        const item=element("li",issue.message);item.id=`setup-error-${index}`;list.append(item);
+        const field=[...(form.querySelectorAll?.("input, select, textarea")??[])].find(input=>input.name===issue.field||input.name.startsWith(`${issue.field}-`));
+        if(field){
+          field.setAttribute("aria-invalid","true");
+          field.setAttribute("aria-describedby",[field.getAttribute("aria-describedby"),item.id].filter(Boolean).join(" "));
+        }
+      }
+      summary.append(list);form.append(summary);
+    }
     form.append(feedback(),proceed);
     form.addEventListener("submit",event=>{
       event.preventDefault();
       void act(async()=>{
-        if(production&&productionTopics.some(t=>(productionDelegates[t]?.length??0)<3))throw Error("Select at least three distinct delegates for each committed topic.");
         const inputs={profile:draft.profile,managers:production?productionManagers:[managerId],committedTopics:productionTopics,delegates:productionDelegates,defaultNeuronId:draft.defaultNeuronId,returnAccount:draft.returnAccount,metadata:production?{name:draft.name,description:draft.description,links:ids(draft.links)}:null};
         if(editing){
           await c.reviewRevision({...inputs,stakeIcp:draft.stakeIcp,provisionIcp:draft.provisionIcp,provisionCycles:draft.provisionCycles});
           editing=false;
-        }else await c.review(inputs);
+        }else{
+          setupIssues=creationSetupIssues(inputs);
+          if(setupIssues.length){
+            render(root);
+            root.querySelector?.('[role="alert"]')?.focus();
+            return;
+          }
+          progress="Checking current costs and public manager evidence…";
+          try{await c.review(inputs);reviewFailed=false;}
+          catch(cause){reviewFailed=true;throw cause;}
+          finally{progress=undefined;}
+        }
       })();
     });
     if(editing)form.append(button("Cancel editing",()=>{editing=false;}));
+    if(c.busy)for(const control of form.querySelectorAll?.("input, select, textarea, button")??[])control.disabled=true;
     return form;
   }
   function feedback(){
@@ -460,14 +536,17 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     const box=element("section",undefined,"creation-card");
     if(!signedIn())box.append(element("p","Sign in to see the creations saved in this browser."));
     else if(!savedCreations)box.append(element("p","Looking for saved creations…","status"));
-    else if(!savedCreations.length)box.append(element("p","There are no saved creations for this Dendrite account."));
+    else if(!savedCreations.length){
+      const create=element("a","Create a Dendrite");create.href="#/create";
+      box.append(element("p","No creations saved in this browser for this Dendrite account."),create);
+    }
     else for(const row of savedCreations){
       const item=element("div",undefined,"creation-saved");
       item.append(element("p",`${row.plan.profile==="RecoverableTest"?"Recoverable test":"Production candidate"} · ${row.neuron?`Neuron ${row.neuron}`:row.canister?"Controller created":"Setup in progress"}`),
         primary("Open creation",async()=>{approved=false;await c.import(row.json,{stored:row,recoveryOnly:row.recoveryOnly,confirmed:row.recoveryOnly});await c.refresh();}));
       box.append(item);
     }
-    box.append(feedback(),details("Import a recovery file",importPanel()),details("Vote as an independent manager",teamVotePanel()));
+    box.append(element("p","Receipts stay in the browser where you saved them. To resume on this device, sign in as the original creator and import your recovery file."),feedback(),details("Import a recovery file",importPanel()),details("Vote as an independent manager",teamVotePanel()));
     return box;
   }
   function exactRequest({guided=false}={}){const pending=c.prepared,box=section("Review the exact next request");box.className="creation-review";
@@ -569,7 +648,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
   }
   function renderContent(container){if(!container)return;root=container;root.replaceChildren();root.className="creation-workflow";root.setAttribute("aria-busy",String(c.busy));
     const resume=route()==="resume",principal=owner(),current=principal??signedIn();
-    if(lookupFor!==current){lookupFor=current;voteResult=undefined;productionProposer="";discovery=undefined;catalogue=undefined;savedCreations=undefined;managerId="";teamManagerId="";approved=false;}
+    if(lookupFor!==current){lookupFor=current;voteResult=undefined;productionProposer="";discovery=undefined;catalogue=undefined;savedCreations=undefined;managerId="";teamManagerId="";productionManagers=[];productionTopics=[];productionDelegates={};managerSearch="";reviewFailed=false;setupIssues=[];managerEvidence=undefined;approved=false;}
     if(signedIn()&&resume&&savedCreations===undefined&&c.savedCreations){
       savedCreations=null;
       void c.savedCreations().then(rows=>{if(lookupFor===current){savedCreations=rows;if(isCurrent())render(root);}},()=>{if(lookupFor===current){savedCreations=[];error="Saved creations are unavailable. You can import a recovery file.";if(isCurrent())render(root);}});
@@ -578,7 +657,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
       &&["AwaitingRegistration","Rehearsing"].includes(kind(c.observed.state?.phase));
     if(needsManagers&&signedIn()&&discovery===undefined&&c.discoverManagers){
       discovery=null;
-      void c.discoverManagers().then(result=>{if(lookupFor===current){discovery=result;if(result.complete&&result.managers.length===1&&!idFallback&&!managerId)managerId=result.managers[0].id;if(isCurrent())render(root);}},()=>{if(lookupFor===current){discovery={complete:false};if(isCurrent())render(root);}});
+      void c.discoverManagers().then(result=>{if(lookupFor===current){discovery=result;if(result.complete&&result.managers?.length===1&&!idFallback&&!managerId)managerId=result.managers[0].id;if(isCurrent())render(root);}},()=>{if(lookupFor===current){discovery={complete:false};if(isCurrent())render(root);}});
     }
     if((!resume&&!c.plan||editing)&&signedIn()&&draft.profile==="ProductionCandidate"&&catalogue===undefined&&c.knownManagers){
       catalogue=null;

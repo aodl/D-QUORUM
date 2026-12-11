@@ -70,6 +70,34 @@ const metadataResult = (raw, timestamp = 100n) => ({
 const metadataFor = (resolve = (id) => neuron(id)) =>
   async (id) => metadataResult(resolve(BigInt(id)));
 
+test("dissolution uses the corresponding Governance observation and exact nat64 arithmetic", () => {
+  const max = (1n << 64n) - 1n, standard = 63_115_200n;
+  const delay = (DissolveDelaySeconds) => [{ DissolveDelaySeconds }];
+  const unlock = (WhenDissolvedTimestampSeconds) => [{ WhenDissolvedTimestampSeconds }];
+  for (const [state, now, age, remaining, active] of [
+    [delay(standard), 100n, 1n, standard, false],
+    [delay(standard - 1n), 100n, 1n, standard - 1n, false],
+    [delay(standard + 1n), 100n, 1n, standard + 1n, false],
+    [unlock(101n), 100n, max, 1n, true],
+    [unlock(100n), 100n, max, 0n, false],
+    [unlock(99n), 100n, max, 0n, false],
+    [[], 100n, 1n, undefined, undefined],
+    [delay(0n), 100n, 1n, undefined, undefined],
+    [unlock(101n), 100n, 1n, undefined, undefined],
+    [unlock(101n), 0n, max, undefined, undefined],
+    [unlock(max), 1n, max, max - 1n, true],
+    [unlock(max + 1n), 100n, max, undefined, undefined],
+    [[{DissolveDelaySeconds: standard, WhenDissolvedTimestampSeconds: 101n}], 100n, max, undefined, undefined],
+  ]) {
+    const raw = neuron(42n, { dissolve_state: state, aging_since_timestamp_seconds: age });
+    const wire = response([42n], [raw]);
+    wire.neuron_infos[0][1].retrieved_at_timestamp_seconds = now;
+    const normalized = validateListNeuronsBatch([42n], wire).neurons.get("42");
+    assert.equal(normalized.dissolveDelaySeconds, remaining);
+    assert.equal(normalized.dissolving, active);
+  }
+});
+
 test("anonymous Governance read actor is fixed, signed anonymously, and query-verified", async () => {
   assert.deepEqual(governanceReadConfiguration({ host: "https://icp-api.io", fetchRootKey: false }), {
     host: "https://icp-api.io",
@@ -364,6 +392,23 @@ const differentialEvidence = () => {
     unknownCommittedTopics: 0,
   };
 };
+test("unlocked and unavailable evidence have distinct rule and aggregate outcomes", () => {
+  for (const [delay, dissolving, lockStatus, delayStatus, overall] of [
+    [63_115_200n, false, "Pass", "Pass", "Compliant"],
+    [63_115_201n, false, "Pass", "Fail", "NonCompliant"],
+    [1n, true, "Fail", "Fail", "NonCompliant"],
+    [0n, false, "Fail", "Fail", "NonCompliant"],
+    [undefined, undefined, "Indeterminate", "Indeterminate", "Indeterminate"],
+  ]) {
+    const evidence=differentialEvidence();
+    Object.assign(evidence.target.neuron,{dissolveDelaySeconds:delay,dissolving});
+    const report=evaluatePreliminary(42n,evidence);
+    assert.equal(variantName(report.overall_status),overall);
+    assert.equal(variantName(report.rules.find(rule=>rule.rule_id==="DENDRITE-LOCK-001").status),lockStatus);
+    assert.equal(variantName(report.rules.find(rule=>rule.rule_id==="DENDRITE-LOCK-002").status),delayStatus);
+  }
+});
+
 function mutateDifferential(name, evidence) {
   const target = () => evidence.target.neuron;
   switch (name) {
