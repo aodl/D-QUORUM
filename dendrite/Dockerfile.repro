@@ -45,6 +45,8 @@ ENV SOURCE_DATE_EPOCH=0
 WORKDIR /src
 RUN rustup target add wasm32-unknown-unknown
 COPY . .
+# Serve exactly the generated frontend tree, including supported historical bootstrap assets.
+RUN rm -rf canisters/dendrite/public
 COPY --from=frontend /src/canisters/dendrite/public canisters/dendrite/public
 RUN cargo build --locked --release --target wasm32-unknown-unknown -p dendrite
 RUN mkdir -p /release/frontend \

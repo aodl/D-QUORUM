@@ -9,6 +9,10 @@ DENDRITE_DOCKER_NO_CACHE=1 DENDRITE_RELEASE_OUTPUT_DIR="$first" tools/scripts/do
 DENDRITE_DOCKER_NO_CACHE=1 DENDRITE_RELEASE_OUTPUT_DIR="$second" tools/scripts/docker-build-release.sh
 
 for release in "$first" "$second"; do
+  for pattern in 'app.*.js' 'styles.*.css' 'bootstrap-manifest.*.json'; do
+    count=$(find "$release/frontend/generated" -maxdepth 1 -type f -name "$pattern" | wc -l)
+    [ "$count" -eq 1 ] || { echo "unexpected generated asset count for $pattern: $count" >&2; exit 1; }
+  done
   grep -R -q 'docs/operations/reproducible-builds\.md' "$release/frontend/generated"
   grep -R -q 'docs/security\.md' "$release/frontend/generated"
   ! grep -R -q -E 'docs/development/reproducible-builds\.md|docs/security/threat-model\.md' "$release/frontend"
