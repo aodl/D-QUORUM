@@ -455,6 +455,7 @@ table { width: 100%; border-collapse: collapse; }
   .rule-table > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .rule-summary-row { display: grid; grid-template-columns: 44px minmax(0, 1fr); }
   .rule-summary-row > th, .rule-summary-row > td { width: auto; padding-inline: var(--space-2); }
+  .rule-summary-row > .rule-disclosure-cell { padding-inline: 0; }
   .rule-result-cell { grid-column: 2; text-align: left; padding-top: 0 !important; }
   .rule-result-cell .status-text { justify-content: flex-start; text-align: left; }
   .rule-detail-row > td { padding: var(--space-4) var(--space-2); }
