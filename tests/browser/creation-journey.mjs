@@ -241,7 +241,18 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   await page.reload({waitUntil:'domcontentloaded'});await reauthenticate('Sign in with Internet Identity');await resume(saved);
   await page.evaluate(async()=>{globalThis.fixtureMutationFault=await import('/generated/mutation-fault-probe.js');fixtureMutationFault.arm('losePayment');});
   await reauthenticate('Continue with Internet Identity to install the controller');
-  await reauthenticate('Continue with Internet Identity to configure the neuron');
+  const configureConsent='Continue with Internet Identity to configure the neuron';
+  try{await reauthenticate(configureConsent);}catch(error){
+   if(error.message!=='Application authentication rejected: Channel was closed before a response was received')throw error;
+   const canRetry=await page.evaluate(label=>{
+    const workflow=document.querySelector('.creation-workflow');
+    return workflow?.getAttribute('aria-busy')==='false'&&!workflow.textContent.includes('CallBootstrap: active')
+      &&[...workflow.querySelectorAll('button')].some(button=>button.textContent.trim()===label&&!button.disabled&&button.checkVisibility());
+   },configureConsent);
+   if(!canRetry)throw error;
+   console.error(JSON.stringify({phase:'creation capability authentication retry',label:configureConsent,originalChannelClosed:true}));
+   await reauthenticate(configureConsent);
+  }
   try{await reauthenticate('Continue with Internet Identity to fund setup');}catch(error){if(!/Application authentication rejected/.test(error.message))throw error;}
   await heading('Checking an interrupted creation');
   saved=await save();const unknown=saved.value.intents.at(-1);
