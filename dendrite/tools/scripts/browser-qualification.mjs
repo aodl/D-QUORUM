@@ -505,7 +505,7 @@ try {
   page.on("pageerror", (error) => failureErrors.push(error.message));
   await page.goto(failureUrl, { waitUntil: "networkidle0" });
   assert.equal(failureErrors.length, 0, failureErrors.join("\n"));
-  assert.equal(await page.$eval(".header-verdict", node=>node.textContent),"Not Compliant");
+  assert.equal(await page.$eval(".header-verdict", node=>node.textContent),"Non-compliant");
   assert.equal(await page.$eval(".neuron-id > span",node=>node.textContent),"42");
   assert.match(await page.$eval(".rule-filter-pass", (node) => node.textContent), /2 pass/);
   assert.match(await page.$eval(".rule-filter-fail", (node) => node.textContent), /2 fail/);

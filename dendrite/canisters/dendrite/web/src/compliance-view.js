@@ -126,6 +126,9 @@ const elapsedDaysHours = (checkedAt, refreshedAt) => {
 const formatDuration = (seconds) => {
   if (seconds === "Unavailable") return seconds;
   const value = BigInt(seconds);
+  if (value < 60n) return `${value} second${value === 1n ? "" : "s"}`;
+  if (value < 3_600n) return `${value / 60n} min`;
+  if (value < 86_400n) return `${value / 3_600n} h ${value % 3_600n / 60n} min`;
   const years = Number(value) / 31_557_600;
   return years >= 1 ? `${years.toFixed(2)} years` : `${(Number(value) / 86_400).toFixed(1)} days`;
 };
@@ -894,7 +897,7 @@ export function verdictText(report) {
     case "Compliant":
       return "Compliant";
     case "NonCompliant":
-      return "Not Compliant";
+      return "Non-compliant";
     case "Indeterminate":
       return "Indeterminate";
     case "StandardUpdateRequired":

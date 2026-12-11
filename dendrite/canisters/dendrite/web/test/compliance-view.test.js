@@ -657,7 +657,7 @@ test("report header has direct verdicts, no actions, and the final section hiera
 test("all overall statuses use known-neuron names and semantic colour classes", () => {
   const cases = [
     ["Compliant", "Compliant", "status-pass"],
-    ["NonCompliant", "Not Compliant", "status-fail"],
+    ["NonCompliant", "Non-compliant", "status-fail"],
     ["Indeterminate", "Indeterminate", "status-indeterminate"],
     ["StandardUpdateRequired", "Standard Update Required", "status-standardupdaterequired"],
   ];

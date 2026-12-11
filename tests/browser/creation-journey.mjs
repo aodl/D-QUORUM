@@ -205,6 +205,15 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   // Manager catalogue updates can replace setup controls while they are visible.
   // Re-resolve each input before acting and verify each resulting selection.
   await fill('creation-profile','ProductionCandidate');
+  await visible('Continue to cost review');
+  await page.waitForFunction(()=>document.querySelector('.creation-card [role=alert]')?.textContent.includes('Enter a public registration name'));
+  const issues=await page.$eval('.creation-card [role=alert]',node=>node.textContent);
+  if(!issues.includes('Select 5–15 distinct managers')||!issues.includes('Select at least one distinct committed topic'))
+    throw Error('Empty setup did not explain its local deficiencies');
+  await page.setViewport({width:320,height:844});
+  await screen('validation-320');
+  await page.setViewport({width:1440,height:900});
+
   for(const manager of fixture.managers)await fill('production-manager',String(manager));
   await fill('add-topic','4');
   for(const manager of fixture.managers.slice(0,3)){
@@ -215,6 +224,9 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   await fill('defaultNeuronId','18422777432977120264');
   await fill('name','Local creation candidate');
   await fill('description','An independently managed Dendrite created through the ordinary production journey.');
+  await page.setViewport({width:320,height:844});
+  await screen('setup-320');
+  await page.setViewport({width:1440,height:900});
   await screen('setup');
   await visible('Continue to cost review');await heading('Review setup costs');await idle();
   await screen('review');

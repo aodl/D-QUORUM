@@ -119,7 +119,9 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
       const byId=element("div");
       byId.append(manual.wrap,button("Add manager by ID",()=>{
         const id=String(parseNeuronId(manual.input.value));
-        if(!productionManagers.includes(id)&&productionManagers.length<15){productionManagers.push(id);managerEvidence=undefined;}
+        if(productionManagers.includes(id))throw Error("That manager is already selected.");
+        if(productionManagers.length===15)throw Error("Remove a manager before adding another. Production allows at most 15.");
+        productionManagers.push(id);managerEvidence=undefined;
       }));
       form.append(details("Enter a manager ID",byId));
       const selected=element("ul",undefined,"creation-manager-list");
