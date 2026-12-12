@@ -14,3 +14,9 @@ source revision, selection policy or reward arithmetic is changed.
 The lifecycle tranche updates the manifest’s test-only serde_json pin in both
 workspace copies to 1.0.157. The evaluator sources and parity fixtures retain
 their prior bytes.
+
+The UX remediation synchronises the vendored evaluator with the mirrored
+Dendrite implementation. The lock rule now reports a zero-delay dissolved
+neuron as dissolved and failing the separate locked-state rule. The upstream
+source pin, 23 rule IDs, exact lock duration, not-for-profit predicate,
+selection policy and reward arithmetic are unchanged.
