@@ -162,6 +162,13 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
    for(const width of widths){
     await page.setViewport({width,height:900});
     if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1))throw Error(`Production creation overflows at ${stage} (${width}px)`);
+    if(stage==='management'){
+     const caption=await page.$eval('.manager-authority-table caption',element=>({
+      width:element.getBoundingClientRect().width,
+      tableWidth:element.parentElement.getBoundingClientRect().width,
+     }));
+     if(caption.width<caption.tableWidth-1)throw Error(`Manager authority caption is narrower than its table at ${width}px: ${JSON.stringify(caption)}`);
+    }
     await page.screenshot({path:`${directory}/production-v3-${stage}-${width}.png`,fullPage:true});
    }
    await page.setViewport({width:1280,height:900});

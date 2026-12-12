@@ -475,6 +475,7 @@ table { width: 100%; border-collapse: collapse; }
     display: block; position: absolute; width: 1px; height: 1px;
     overflow: hidden; clip-path: inset(50%);
   }
+  .manager-authority-table caption { display: block; width: 100%; text-align: left; }
   .control-panel .follow-replacement-row { display: grid; grid-template-columns: minmax(0, 1fr); }
   .responsive-table, .responsive-table tbody, .responsive-table tr,
   .responsive-table th, .responsive-table td { display: block; width: 100%; }
