@@ -49,10 +49,18 @@ async function activateControl(page,selector){
 }
 try {
   const searchPage = await browser.newPage();
+  async function checkTargetSize(selector) {
+    const size = await searchPage.$eval(selector, element => {
+      const { width, height } = element.getBoundingClientRect();
+      return { width, height };
+    });
+    assert(size.width >= 44 && size.height >= 44, `${selector} target at ${size.width} × ${size.height} CSS px`);
+  }
   for (const width of [1440, 320]) {
     await searchPage.setViewport({ width, height: 844 });
     await searchPage.goto(baseUrl, {waitUntil:"domcontentloaded"});
     await searchPage.waitForSelector('input[name="neuron"]');
+    await checkTargetSize(".site-brand");
     await searchPage.screenshot({path:join(evidenceDirectory,`landing-${width}.png`)});
   }
   const searchInput='input[name="neuron"]', searchButton='form button[type="submit"], form button:not([type])';
@@ -75,6 +83,9 @@ try {
     await searchPage.goBack({waitUntil:"domcontentloaded"});
     await searchPage.waitForSelector(searchInput);
   }
+  await searchPage.goto(`${baseUrl}/#/resume`, { waitUntil: "domcontentloaded" });
+  await searchPage.waitForSelector(".creation-workflow summary");
+  await checkTargetSize(".creation-workflow summary");
   await searchPage.close();
   for (const scenario of [
     { name: "desktop", width: 1440, height: 1000 },

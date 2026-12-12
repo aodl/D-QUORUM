@@ -123,7 +123,7 @@ form { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: end; }
   padding-bottom: var(--space-3);
   border-bottom: 1px solid var(--divider-strong);
 }
-.site-brand { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text); font-weight: 800; letter-spacing: .12em; text-decoration: none; }
+.site-brand { display: inline-flex; align-items: center; min-height: 44px; gap: var(--space-2); color: var(--text); font-weight: 800; letter-spacing: .12em; text-decoration: none; }
 .brand-icon { width: 2.25rem; height: 2.25rem; color: #111; }
 .loading-status {
   display: flex;
@@ -513,7 +513,7 @@ table { width: 100%; border-collapse: collapse; }
 .creation-workflow code, .creation-workflow pre { overflow-wrap: anywhere; white-space: pre-wrap; }
 .creation-workflow pre { max-height: 26rem; overflow: auto; }
 .creation-workflow button { width: fit-content; max-width: 100%; white-space: normal; }
-.creation-workflow summary { cursor: pointer; padding-block: .5rem; }
+.creation-workflow summary { cursor: pointer; min-height: 44px; padding-block: .625rem; }
 .creation-workflow :focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .creation-account { min-width: 0; }
 .creation-review { border: 1px solid currentColor; padding: 1rem; border-radius: .5rem; }
