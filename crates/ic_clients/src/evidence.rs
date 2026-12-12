@@ -145,18 +145,24 @@ impl Collection {
         Ok(())
     }
     fn normalized(&mut self, c: &CachedNeuron) -> Result<NeuronLookup, String> {
-        self.observe(c.info.retrieved_at_timestamp_seconds)?;
+        let observed_at = c.info.retrieved_at_timestamp_seconds;
+        if observed_at == 0
+            || observed_at > c.metadata_through
+            || c.metadata_from > c.metadata_through
+        {
+            return Err("invalid cached neuron observation interval".into());
+        }
+        self.observe(observed_at)?;
         self.observe(c.metadata_from)?;
         self.observe(c.metadata_through)?;
         if c.info.visibility != Some(2) {
             return Ok(NeuronLookup::ConfirmedMissing);
         }
-        let mut n = normalize(c.neuron.clone().ok_or("public configuration unavailable")?)?;
-        merge(
-            &mut n,
-            c.info.clone(),
-            c.info.retrieved_at_timestamp_seconds,
+        let mut n = normalize(
+            c.neuron.clone().ok_or("public configuration unavailable")?,
+            observed_at,
         )?;
+        merge(&mut n, c.info.clone())?;
         Ok(NeuronLookup::Found(Box::new(n)))
     }
     fn controller_observation(&mut self, c: &CachedController) -> Result<(), String> {
@@ -285,15 +291,25 @@ impl Collection {
         }
     }
 }
-pub fn normalize(n: g::Neuron) -> Result<NeuronEvidence, String> {
+/// `observed_at` is the matching Governance NeuronInfo timestamp.
+pub fn normalize(n: g::Neuron, observed_at: u64) -> Result<NeuronEvidence, String> {
     let minted = n
         .cached_neuron_stake_e8s
         .checked_sub(n.neuron_fees_e8s)
         .ok_or("stake underflow")?;
     let (delay, dissolving) = match n.dissolve_state {
-        Some(g::DissolveState::DissolveDelaySeconds(d)) => (Some(d), Some(false)),
-        Some(g::DissolveState::WhenDissolvedTimestampSeconds(_)) => (None, Some(true)),
-        None => (None, None),
+        Some(g::DissolveState::DissolveDelaySeconds(delay)) if delay > 0 => {
+            (Some(delay), Some(false))
+        }
+        Some(g::DissolveState::WhenDissolvedTimestampSeconds(unlock))
+            if observed_at > 0 && n.aging_since_timestamp_seconds == u64::MAX =>
+        {
+            (
+                Some(unlock.saturating_sub(observed_at)),
+                Some(unlock > observed_at),
+            )
+        }
+        _ => (None, None),
     };
     Ok(NeuronEvidence {
         id: n.id.ok_or("absent neuron ID")?.id,
@@ -320,12 +336,9 @@ pub fn normalize(n: g::Neuron) -> Result<NeuronEvidence, String> {
             .collect(),
     })
 }
-fn merge(n: &mut NeuronEvidence, i: g::NeuronInfo, at: u64) -> Result<(), String> {
-    if i.id.as_ref().map(|id| id.id) != Some(n.id)
-        || i.retrieved_at_timestamp_seconds.abs_diff(at) > 300
-        || i.visibility != Some(2)
-    {
-        return Err("metadata binding, visibility or timestamp".into());
+fn merge(n: &mut NeuronEvidence, i: g::NeuronInfo) -> Result<(), String> {
+    if i.id.as_ref().map(|id| id.id) != Some(n.id) || i.visibility != Some(2) {
+        return Err("metadata binding or visibility".into());
     }
     n.known_data = i.known_neuron_data.map(|m| KnownNeuron {
         id: n.id,
@@ -345,6 +358,64 @@ pub fn expected_controller(n: &g::Neuron, expected: Principal, id: u64) -> Resul
 #[cfg(test)]
 mod observation_intervals {
     use super::*;
+
+    fn cached_dissolving_neuron() -> CachedNeuron {
+        CachedNeuron {
+            metadata_from: 100,
+            metadata_through: 400,
+            info: g::NeuronInfo {
+                id: Some(g::NeuronId { id: 1 }),
+                retrieved_at_timestamp_seconds: 100,
+                known_neuron_data: None,
+                visibility: Some(2),
+            },
+            neuron: Some(g::Neuron {
+                id: Some(g::NeuronId { id: 1 }),
+                visibility: Some(2),
+                aging_since_timestamp_seconds: u64::MAX,
+                dissolve_state: Some(g::DissolveState::WhenDissolvedTimestampSeconds(101)),
+                ..Default::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn cached_dissolution_uses_the_paired_observation_at_the_window_boundary() {
+        let cached = cached_dissolving_neuron();
+        let bytes = candid::encode_one(&cached).unwrap();
+        let restored: CachedNeuron = candid::decode_one(&bytes).unwrap();
+        let mut c = Collection::new(1);
+        c.observe(399).unwrap();
+        c.evidence.target = c.normalized(&restored).unwrap();
+        let report = c.report(400).unwrap();
+        assert_eq!(report.checked_at_timestamp_seconds, 400);
+        let target = report.target.unwrap();
+        assert_eq!(target.dissolving, Some(true));
+        assert_eq!(target.dissolve_delay_seconds, Some(1));
+        assert!(c.report(401).is_err());
+
+        let mut stale = restored;
+        stale.metadata_through = 401;
+        assert!(Collection::new(1).normalized(&stale).is_err());
+    }
+
+    #[test]
+    fn cached_observation_rejects_invalid_time_and_mismatched_metadata() {
+        for invalid_time in [0, 401] {
+            let mut cached = cached_dissolving_neuron();
+            cached.info.retrieved_at_timestamp_seconds = invalid_time;
+            assert!(Collection::new(1).normalized(&cached).is_err());
+        }
+
+        let mut cached = cached_dissolving_neuron();
+        cached.metadata_from = 401;
+        assert!(Collection::new(1).normalized(&cached).is_err());
+
+        let mut cached = cached_dissolving_neuron();
+        cached.info.id = Some(g::NeuronId { id: 2 });
+        assert!(Collection::new(1).normalized(&cached).is_err());
+    }
+
     #[test]
     fn delayed_controller_reply_and_report_commit_cannot_freshen_old_configuration() {
         let mut c = Collection::new(1);

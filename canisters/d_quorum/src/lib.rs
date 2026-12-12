@@ -1,4 +1,6 @@
 #![deny(unsafe_code)]
+#[cfg(test)]
+mod evidence_tests;
 mod legacy;
 mod legacy_v2;
 mod payout;
