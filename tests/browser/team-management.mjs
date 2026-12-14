@@ -42,7 +42,7 @@ async function reportHierarchy(page,signedIn){
    if(!signedIn)return !manage;
    return manage&&!manage.open&&!manage.querySelector('.advanced-commands')?.open
      &&Boolean(header.compareDocumentPosition(manage)&Node.DOCUMENT_POSITION_FOLLOWING)
-     &&!Array.from(manage.querySelectorAll('button,input,select')).some(control=>control.getClientRects().length);
+     &&!Array.from(manage.querySelectorAll('button,input,select')).some(control=>control.checkVisibility({contentVisibilityAuto:true}));
   },signedIn);
   if(!valid)throw Error(`Report identity displaced or controls opened at ${width}px (signed in: ${signedIn})`);
  }
