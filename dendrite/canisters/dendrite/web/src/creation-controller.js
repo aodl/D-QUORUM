@@ -91,6 +91,8 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
     if(publicOnly||receipt?.version===3)return price;
     const gross=(plan.funding_budget_e8s-2n*plan.icp_fee_e8s)*response.data.xdr_permyriad_per_icp;return {...price,estimatedGrossCycles:gross,estimatedDepositCredit:gross-cyclesFee,estimatedRemainingCycles:gross-3n*cyclesFee-plan.provision_cycles};}
   const account=()=>({owner:plan.owner,subaccount:[fundingSubaccount(plan.owner,plan.creation_id)]});
+  const unboundDraft=r=>r?.version===3&&!r.canister_id&&!r.neuron_id&&!r.intents.length&&!r.proposed_plan&&!r.bootstrap_upgrade;
+  const canEditDraft=()=>Boolean(journal&&unboundDraft(receipt)&&!recoveryOnly&&!prepared&&!capabilities.size&&!observed.fundingBalance);
   const confirmed=kind=>receipt.intents.find(i=>i.kind===kind&&i.state==="Confirmed");
   function requoteUnsent(request){
     settleCreationIntent(receipt,request.intent.id,"Rejected");
@@ -239,6 +241,7 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
       async submit(options){return run(async check=>{const result=await teamVote.submit(options);check();return result;});},
     },
     get plan(){return plan;},get receipt(){return receipt;},get observed(){return observed;},get prepared(){return prepared;},get busy(){return busy;},get manifest(){return manifest;},get recoveryOnly(){return recoveryOnly;},get journalError(){return journalError;},get canUpgradeBootstrap(){return !!plan&&bytesHex(plan.bootstrap_sha256)!==currentManifest.sha256&&!receipt.bootstrap_upgrade;},
+    get canEditDraft(){return canEditDraft();},
     async discoverManagers(){
       const session=identity(),owner=session.principal.toText(),actor=await getNnsActor(),eligible=new Map();
       let complete=false;
@@ -282,7 +285,7 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
       session.validate();
       return rows.flatMap(row=>{try{
         const {plan:p,receipt:r}=importCreationReceipt(row.json,bindings);
-        return p.owner.toText()===owner&&r.plan.creation_id===row.id?[{...row,plan:r.plan,canister:r.canister_id,neuron:r.neuron_id}]:[];
+        return p.owner.toText()===owner&&r.plan.creation_id===row.id?[{...row,plan:r.plan,canister:r.canister_id,neuron:r.neuron_id,draft:unboundDraft(r)}]:[];
       }catch{return [];}});
     },
     hasCapability(profile){try{return !!actorFor(profile);}catch{return false;}},
@@ -291,8 +294,11 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
         if(session.principal.toText()!==getSession().principal.toText())throw Error("Provisioning authenticated a different P. No controller or financial operation was made.");
         const actors=await actorsFactory(session);check();capabilities.set(profile,{auth,session,actors});published=true;
       }finally{if(!published)await auth.signOut();}});},
-    async review(draftInput){return run(async check=>{identity();if(receipt)throw Error("Preserve the existing creation before starting a separate plan.");
+    async review(draftInput,{replaceDraft=false}={}){return run(async check=>{identity();
+      if(replaceDraft&&!canEditDraft())throw Error("Only an unfunded draft with no bound operations can be edited here.");
+      if(receipt&&!replaceDraft)throw Error("Preserve the existing creation before starting a separate plan.");
       const input=structuredClone(draftInput);
+      if(replaceDraft)input.returnAccount=receipt.plan.return_account;
       validateCreationSetup(input);
       if(!manifest?.sha256)throw Error("Certified bootstrap artifact manifest is unavailable.");
       const economics=await(await getNnsActor()).get_network_economics_parameters();
@@ -301,7 +307,19 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
       const cost=q?conversionCost(allocation,q):undefined;
       const terms=q?{stakeE8s:economics.neuron_minimum_stake_e8s,provisionCycles:allocation,provisionE8s:cost.current+(cost.current+19n)/20n}:input;
       check();const next=createCreationPlan({...input,...terms,ledgerFeeE8s:q?.fee??economics.transaction_fee_e8s},getSession().principal,bindings,manifest);if(!recoverableHeadless(next)){const capability=await(await getService()).controller_observation(0n);if(typeof capability?.Err?.InvalidNeuronId!=="string")throw Error("The paired stateless verifier lacks the required controller-history API. Creation is blocked before funding.");}
-      const evidence=await preflight(next);check();plan=next;receipt=newCreationReceipt(plan,{capped});journalRevision=undefined;observed={preflight:evidence,quote:q,governanceCosts:economics};prepared=undefined;checkpointCreation(receipt,"Plan",{digest:receipt.plan_digest});});},
+      const evidence=await preflight(next);check();
+      if(replaceDraft){
+        // Keep the original receipt and account recoverable, including any later deposit.
+        const balance=await (await publicReader()).fundingBalance(account());check();
+        if(balance!==0n){
+          observed.fundingBalance=balance;
+          throw Error("The original setup account has funds. Reopen that creation to manage them.");
+        }
+        await persist(true);check();
+      }
+      plan=next;receipt=newCreationReceipt(plan,{capped});journalRevision=undefined;observed={preflight:evidence,quote:q,governanceCosts:economics};prepared=undefined;
+      savedDigest=undefined;backupController=undefined;backupDispatch=false;
+      checkpointCreation(receipt,"Plan",{digest:receipt.plan_digest});});},
     async reviewUpdatedCosts(){return run(async check=>{
       identity();
       if(receipt?.version!==3||receipt.canister_id||receipt.intents.length)throw Error("The original spending terms are already bound to an operation. Keep this creation and use its recovery controls.");

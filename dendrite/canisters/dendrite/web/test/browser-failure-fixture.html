@@ -13,7 +13,8 @@
   const principal = (text) => ({ toText: () => text });
   const controller = principal("uuc56-gyb");
   const retained = principal("2vxsx-fae");
-  const compliant = new URLSearchParams(location.search).get("status") === "compliant";
+  const mode = new URLSearchParams(location.search).get("status");
+  const compliant = mode === "compliant", following = mode === "following";
   const entry = (rule_id, status, message, observed = [], expected = []) => ({
     rule_id, status: { [status]: null }, message, observed, expected,
     related_neuron_ids: [], relevant_topic: [],
@@ -30,6 +31,12 @@
       compliant ? "controller canister has no controllers" : "controller canister retains 1 controller",
       compliant ? ["no controllers"] : ["1 controller: 2vxsx-fae"], ["no controllers"]),
   ];
+  if (following) rules.push(
+    entry("DENDRITE-KNOWN-003", "Fail", "at least one concrete committed topic exists"),
+    {...entry("DENDRITE-DEFAULT-002", "Fail", "CatchAll follows an approved default neuron exactly"), relevant_topic: [0]},
+    {...entry("DENDRITE-DEFAULT-001", "Fail", "non-committed topic follows an approved default neuron exactly"), relevant_topic: [4]},
+    {...entry("DENDRITE-DEFAULT-001", "Fail", "non-committed topic follows an approved default neuron exactly"), relevant_topic: [17]},
+  );
   renderReport(document.querySelector("#app"), {
     verificationKind: "Preliminary",
     provenance: {
@@ -54,7 +61,10 @@
         voting_power_refreshed_timestamp_seconds: [999999n],
         potential_voting_power: [10n], deciding_voting_power: [10n],
       }],
-      managers: [], committed_topics: [], non_committed_topics: [],
+      managers: [], committed_topics: [],
+      non_committed_topics: following ? [
+        {topic: 0, followee_ids: []}, {topic: 4, followee_ids: [11n, 12n]}, {topic: 17, followee_ids: []},
+      ] : [],
       controller: [{
         principal: [controller], call_succeeded: true,
         module_hash: compliant ? [] : [Uint8Array.from({ length: 32 }, () => 1)],

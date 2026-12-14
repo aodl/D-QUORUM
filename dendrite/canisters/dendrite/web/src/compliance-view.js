@@ -528,9 +528,9 @@ function aggregateRuleDetails(report, aggregate, verificationKind, provenance, c
     result.append(statusNode(entry, verificationKind));
     const message = element("td", nameKnownNeurons(report, diagnostic.conciseReason));
     message.setAttribute("data-label", "Why this result");
-    const observed = element("td", nameKnownNeurons(report, optional(entry.observed, "—")));
+    const observed = element("td", nameKnownNeurons(report, diagnostic.observedItems.join("; ") || "—"));
     observed.setAttribute("data-label", "Observed");
-    const expected = element("td", nameKnownNeurons(report, optional(entry.expected, "—")));
+    const expected = element("td", nameKnownNeurons(report, diagnostic.expectedItems.join("; ") || "—"));
     expected.setAttribute("data-label", "Expected");
     const related = document.createElement("td");
     related.setAttribute("data-label", "Related neurons");
@@ -570,7 +570,15 @@ function collapsedRuleSupport(report, rule, verificationKind, provenance) {
     : status === "Warning" ? "have warnings"
       : status === "StandardUpdateRequired" ? "require a Standard update"
         : "could not be determined";
-  return `${matching} of ${rule.evaluationCount} topic evaluations ${verb}`;
+  const summary = `${matching} of ${rule.evaluationCount} topic evaluations ${verb}`;
+  if (status !== "Fail" || !["DENDRITE-DEFAULT-001", "DENDRITE-DEFAULT-002"].includes(rule.rule_id)) return summary;
+  const first = rule.entries.find((entry) => variantName(entry.status) === "Fail");
+  const reason = buildRuleDiagnostic({
+    report, aggregate: rule, entry: first, verificationKind, provenance,
+    requirement: rule.description,
+  }).conciseReason;
+  const topic = first.relevant_topic?.[0];
+  return topic === undefined ? summary : `${summary}. ${topicLabel(topic)}: ${reason}`;
 }
 function renderRuleRows(report, rule, verificationKind, provenance, copyText, announcer) {
   const status = variantName(rule.status);
@@ -1011,6 +1019,7 @@ export function renderReport(root, viewModel, options = {}) {
     header.append(links);
   }
   root.append(header);
+  options.afterHeader?.();
   root.append(renderRules(report, verificationKind, provenance, options.copyText, announcer));
   const managerStatuses = report.managers.map((manager) => variantName(manager.evidence_status));
   const unavailableManagers = managerStatuses.filter((status) => status === "Unavailable").length;

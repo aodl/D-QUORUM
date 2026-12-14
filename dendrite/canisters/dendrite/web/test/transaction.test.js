@@ -777,16 +777,20 @@ test("advanced panel exposes explicit typed forms and unavailable reasons", asyn
     const byName = (name) => find(root, (node) => node.name === name);
     const click = async (label) => find(root, (node) => node.textContent === label).dispatch("click");
     const selects = []; const collect = (node) => { if (node.tag === "select") selects.push(node); for (const child of node.children ?? []) collect(child); }; collect(root);
-    selects[0].value = "StartDissolving"; await click("Review Configure");
-    for (const [kind, value] of [["IncreaseDissolveDelay","1"],["SetDissolveTimestamp","2"],["AddHotKey","aaaaa-aa"],["RemoveHotKey","aaaaa-aa"],["JoinCommunityFund",""],["LeaveCommunityFund",""],["ChangeAutoStakeMaturity","true"],["SetVisibility","2"]]) { selects[0].value = kind; byName("configure-value").value = value; await click("Review Configure"); }
+    selects[0].value = "StartDissolving"; selects[0].dispatch("change");
+    assert.equal(byName("configure-value").placeholder, "");
+    await click("Review Configure");
+    for (const [kind, value] of [["IncreaseDissolveDelay","1"],["SetDissolveTimestamp","2"],["AddHotKey","aaaaa-aa"],["RemoveHotKey","aaaaa-aa"],["JoinCommunityFund",""],["LeaveCommunityFund",""],["ChangeAutoStakeMaturity","true"],["SetVisibility","2"]]) { selects[0].value = kind; selects[0].dispatch("change"); byName("configure-value").value = value; await click("Review Configure"); }
     byName("spawn-percent").value = "50"; byName("spawn-controller").value = userPrincipal.toText(); byName("spawn-nonce").value = "1"; await click("Review Spawn");
     byName("split-amount").value = "1.25"; await click("Review Split");
     await click("Review ClaimOrRefresh");
     byName("merge-source").value = "99"; await click("Review Merge");
     await click("Review StakeMaturity");
-    byName("maturity-percent").value = "10"; byName("maturity-destination").value = "legacy"; byName("maturity-bytes").value = "00".repeat(32); await click("Review DisburseMaturity");
-    byName("maturity-destination").value = "icrc"; byName("maturity-owner").value = "aaaaa-aa"; byName("maturity-bytes").value = ""; await click("Review DisburseMaturity");
-    byName("set-topic").value = "4"; byName("set-followees").value = "10,11"; await click("Review SetFollowing");
+    byName("maturity-percent").value = "10"; byName("maturity-destination").value = "legacy"; byName("maturity-destination").dispatch("change"); byName("maturity-bytes").value = "00".repeat(32); await click("Review DisburseMaturity");
+    byName("maturity-destination").value = "icrc"; byName("maturity-destination").dispatch("change"); byName("maturity-owner").value = "aaaaa-aa"; byName("maturity-bytes").value = ""; await click("Review DisburseMaturity");
+    byName("set-topic").value = ""; byName("set-topic").dispatch("change");
+    await assert.rejects(click("Review SetFollowing"), /select an explicit recognised topic/i);
+    byName("set-topic").value = "4"; byName("set-topic").dispatch("change"); byName("set-followees").value = "10,11"; await click("Review SetFollowing");
     assert.equal(reviews.length, 17); assert.match(JSON.stringify(root), /Nested MakeProposal/); assert.equal(reviews.filter((value) => value.highRisk).length >= 11, true);
     for (const operation of ["Configure: SetDissolveTimestamp", "Configure: StartDissolving", "Configure: AddHotKey", "Configure: RemoveHotKey", "Configure: JoinCommunityFund", "Configure: LeaveCommunityFund", "Configure: SetVisibility", "Spawn from target maturity", "Split target stake", "Merge source neuron into target", "Disburse target maturity", "Replace multiple topic followee lists"]) assert.equal(reviews.find((value) => value.operation === operation)?.highRisk, true, operation);
   } finally { globalThis.document = previous; }

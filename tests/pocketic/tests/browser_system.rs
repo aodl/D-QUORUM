@@ -1700,6 +1700,8 @@ fn browser_world(scenario: &str) {
         "creation-signed-creator-denied.json",
         "creation-authority-probe-policy.json",
         "creation-guided-summary.json",
+        "creation-draft-edit.json",
+        "report-management-ui.json",
         "creation-guided-desktop.png",
         "creation-guided-mobile.png",
         "creation-guided-ready.png",

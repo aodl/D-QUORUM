@@ -731,3 +731,50 @@ test('generic reservation codes never release an uncertain financial attempt acr
  await assert.rejects(()=>f.controller.readOriginalFinancialReply(),/ambiguous/);assert.equal(intent.state,'Unknown');
  await assert.rejects(()=>f.controller.prepareProvisioning(),/unresolved/);assert.equal(f.state.transfers.length,0);
 });
+
+
+test("editing a draft preserves its journal, requotes, and refuses an already funded or prepared plan",async()=>{
+ const rows=new Map();
+ const journal={
+  list:async()=>[...rows.values()],
+  save:async(_owner,id,json,revision)=>{
+   assert.equal(rows.get(id)?.revision,revision);
+   const next=(revision??0)+1;
+   rows.set(id,{id,json,revision:next});
+   return next;
+  }
+ };
+ const f=fixture(undefined,false,journal), c=f.controller;
+ assert.equal(c.canEditDraft,false);
+ await assert.rejects(c.review(guidedInput,{replaceDraft:true}),/only an unfunded draft/i);
+ await c.review(guidedInput);
+ const initialId=c.receipt.plan.creation_id, initial=c.receipt.plan, originalCost=c.plan.funding_budget_e8s;
+ const originalAddress=c.fundingAccount().legacy, originalDigest=c.receipt.plan_digest;
+ assert.equal(c.canEditDraft,true);
+ await assert.rejects(c.review(guidedInput,{replaceDraft:true}),/original setup account has funds/);
+ assert.equal(c.canEditDraft,false);
+ assert.equal(c.receipt.plan.creation_id,initialId);
+ assert.equal(rows.size,1);
+ f.state.balance=0n;
+ await c.refresh();
+ assert.equal(c.canEditDraft,true);
+ f.state.rate=60000n;
+ await c.review({...guidedInput,returnAccount:"00".repeat(32)},{replaceDraft:true});
+ assert.equal(rows.size,2);
+ assert.notEqual(c.receipt.plan.creation_id,initialId);
+ assert.notEqual(c.fundingAccount().legacy,originalAddress);
+ assert.equal(c.receipt.plan.return_account,initial.return_account);
+ assert.equal(JSON.parse(rows.get(initialId).json).plan_digest,originalDigest);
+ assert.notEqual(c.plan.funding_budget_e8s,originalCost);
+ assert.equal((await c.savedCreations()).filter(row=>row.draft).length,2);
+ assert.deepEqual(f.state.transfers,[]);
+ const reopened=fixture(f.state,false,journal).controller;
+ const saved=(await reopened.savedCreations()).find(row=>row.id===initialId);
+ await reopened.import(saved.json,{stored:saved});
+ assert.equal(reopened.fundingAccount().legacy,originalAddress);
+ f.state.balance=500000000n;
+ await reopened.connect("FundProvisioning");
+ await reopened.prepareProvisioning();
+ assert.equal(reopened.canEditDraft,false);
+ await assert.rejects(reopened.review(guidedInput,{replaceDraft:true}),/only an unfunded draft/i);
+});

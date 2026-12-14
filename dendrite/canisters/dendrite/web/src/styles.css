@@ -139,6 +139,8 @@ form { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: end; }
 .nav-auth { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--space-2); }
 .nav-auth > p { margin: 0; font-size: .85rem; }
 .account-workspace { margin-bottom: var(--space-8); padding: var(--space-4); border: 1px solid var(--divider); border-radius: var(--radius-medium); background: var(--surface); }
+.report-management > summary, .advanced-commands > summary { cursor: pointer; min-block-size: 44px; padding-block: var(--space-2); }
+.management-field:not([hidden]) { display: grid; gap: var(--space-1); min-inline-size: 0; }
 
 /* Flat report header and verdict */
 .report-header {

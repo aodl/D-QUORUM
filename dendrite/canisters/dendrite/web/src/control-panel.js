@@ -1,4 +1,4 @@
-import { element, safeHttpsLink } from "./dom.js";
+import { controlLabel, element, safeHttpsLink } from "./dom.js";
 import { classifyManagerAuthority } from "./authority.js";
 import { parseNeuronId } from "./ids.js";
 import { classifyRewardReceiver, formatE8s, isGovernanceRejection, managedNeuronId, openManageNeuronProposalRequest, prepareManagerHotkey, prepareManagerVote, preparePrimaryFollow, prepareRefreshVotingPower, prepareRewardReceiver, prepareTargetVote, proposalReviewDetails, selectTargetManageNeuronProposals, verifyRewardReceivers } from "./transaction.js";
@@ -93,7 +93,7 @@ export function renderExactNnsReview(pipeline, review, onSettlement, setControls
   const label = document.createElement("label"); label.append(confirmation, document.createTextNode(" I have reviewed this exact request"));
   root.append(label);
   let typed;
-  if (review.highRisk) { typed = input("target-confirmation", "Type mutation target neuron ID"); root.append(typed); }
+  if (review.highRisk) { typed = input("target-confirmation", "Type mutation target neuron ID"); root.append(controlLabel("Mutation target neuron ID", typed)); }
   const submit = element("button", "Submit exact reviewed request"); submit.type = "button";
   submit.addEventListener("click", async () => {
     const attemptedCurrentReview = pipeline.state === "ready";
@@ -150,12 +150,12 @@ export function renderControlPanel(root, { report, session, nnsActor, pipeline, 
       pipeline.acknowledgeOutcomeUnknown({ confirmed: confirmation.checked === true });
       await onSettlement();
     } catch (error) { output.replaceChildren(element("p", String(error?.message ?? error).slice(0, 512), "error")); } });
-    warning.append(proposalId, inspect, label, acknowledge);
+    warning.append(controlLabel("Unresolved proposal ID", proposalId), inspect, label, acknowledge);
     panel.append(warning);
   }
   const managers = managerSelect(report, session.principal);
   if (!managers.children?.length) { panel.append(element("p", "This principal has no authority over a Found target manager.")); root.append(panel); return; }
-  panel.append(element("label", "Proposer manager "), managers);
+  panel.append(controlLabel("Proposer manager", managers));
   const setControlsDisabled = (disabled) => { const visit = (node) => { if (node.tagName === "BUTTON" || node.tag === "button") node.disabled = disabled; for (const child of node.children ?? []) visit(child); }; visit(panel); };
   const showReview = (review) => output.replaceChildren(renderExactNnsReview(pipeline, review, onSettlement, setControlsDisabled));
   const fail = (error) => output.replaceChildren(element("p", String(error?.message ?? error).slice(0, 512), "error"));
@@ -171,7 +171,7 @@ export function renderControlPanel(root, { report, session, nnsActor, pipeline, 
     const code = Number(topic.value), selected = ids(followees.value);
     showReview(await pipeline.reviewProposal({ targetId: report.neuron_id, managerId: parseNeuronId(managers.value), prepare: preparePrimaryFollow(code, selected), operation: `Replace all followees for topic ${code}` }));
   } catch (error) { fail(error); } });
-  follow.append(topic, followees, fixedFollowing, element("p", "Follow replaces the complete list for this topic; an empty list removes the entry where permitted."), followReview);
+  follow.append(controlLabel("Topic for single-list replacement", topic), controlLabel("Replacement followee neuron IDs", followees), fixedFollowing, element("p", "Follow replaces the complete list for this topic; an empty list removes the entry where permitted."), followReview);
 
   const refresh = document.createElement("fieldset"); refresh.append(element("legend", "2. Refresh target voting power"));
   const refreshReview = element("button", "Review voting-power refresh"); refreshReview.type = "button";
@@ -182,7 +182,7 @@ export function renderControlPanel(root, { report, session, nnsActor, pipeline, 
   const proposal = input("proposal", "Proposal ID"), choice = document.createElement("select"); choice.append(option("1", "Yes"), option("2", "No"));
   const voteReview = element("button", "Review target vote"); voteReview.type = "button";
   voteReview.addEventListener("click", async () => { try { const proposalId = parseNeuronId(proposal.value), selectedVote = Number(choice.value); showReview(await pipeline.reviewProposal({ targetId: report.neuron_id, managerId: parseNeuronId(managers.value), prepare: prepareTargetVote(proposalId, selectedVote), operation: `Vote ${selectedVote === 1 ? "Yes" : "No"} on proposal ${proposalId}` })); } catch (error) { fail(error); } });
-  vote.append(proposal, choice, voteReview);
+  vote.append(controlLabel("Target proposal ID", proposal), controlLabel("Target vote choice", choice), voteReview);
 
   const managerVote = document.createElement("fieldset"); managerVote.append(element("legend", "Vote as a manager on an open target management proposal"));
   const managementProposal = input("management-proposal", "Proposal ID"), managerChoice = document.createElement("select"); managerChoice.append(option("1", "Yes"), option("2", "No"));
@@ -192,7 +192,7 @@ export function renderControlPanel(root, { report, session, nnsActor, pipeline, 
     const proposalId = parseNeuronId(managementProposal.value), managerId = parseNeuronId(managers.value), selectedVote = Number(managerChoice.value);
     showReview(await pipeline.reviewDirect({ targetId: report.neuron_id, managerId, prepare: prepareManagerVote(proposalId, selectedVote), operation: `Manager vote ${selectedVote === 1 ? "Yes" : "No"} on proposal ${proposalId}` }));
   } catch (error) { fail(error); } });
-  managerVote.append(loadOpen, managementProposal, managerChoice, managerVoteReview);
+  managerVote.append(loadOpen, controlLabel("Management proposal ID", managementProposal), controlLabel("Manager vote choice", managerChoice), managerVoteReview);
 
   const readiness = document.createElement("fieldset"); readiness.append(element("legend", "Manager onboarding and reward-receiver readiness"));
   for (const manager of report.managers) { const receiver = classifyRewardReceiver(manager); readiness.append(element("p", `Manager ${manager.neuron_id}: ${receiver.status}${receiver.receiverId ? ` — receiver ${receiver.receiverId}` : ""}${receiver.duplicateConfiguration ? " — duplicate configuration warning" : ""}; hotkeys ${manager.hot_keys.length}/10.`)); }
@@ -204,7 +204,7 @@ export function renderControlPanel(root, { report, session, nnsActor, pipeline, 
     details: value === session.principal.toText() ? [] : ["Warning: this onboards a different finalized-origin principal than the currently authenticated Dendrite principal."] })); } catch (error) { fail(error); } });
   const receiver = input("receiver", "Reward-receiver neuron ID"), receiverReview = element("button", "Review controller-only reward receiver setup"); receiverReview.type = "button";
   receiverReview.addEventListener("click", async () => { try { const managerId = parseNeuronId(managers.value), receiverId = parseNeuronId(receiver.value); showReview(await pipeline.reviewDirect({ targetId: report.neuron_id, managerId, prepare: prepareRewardReceiver(receiverId), operation: `Set sole Neuron Management reward receiver ${receiverId}`, controllerOnly: true, highRisk: true })); } catch (error) { fail(error); } });
-  readiness.append(element("p", "Adding a hotkey is controller-only; an existing hotkey cannot add another. Reward receiver setup gives that receiver sole Neuron Management proposal authority over the known manager neuron."), verifyReceivers, newHotkey, hotkeyReview, receiver, receiverReview);
+  readiness.append(element("p", "Adding a hotkey is controller-only; an existing hotkey cannot add another. Reward receiver setup gives that receiver sole Neuron Management proposal authority over the known manager neuron."), verifyReceivers, controlLabel("New manager hotkey principal", newHotkey), hotkeyReview, controlLabel("Reward-receiver neuron ID", receiver), receiverReview);
   panel.append(follow, refresh, vote, managerVote, readiness);
   renderAdvancedCommands(panel, { report, nnsActor, pipeline, managerId: () => parseNeuronId(managers.value), showReview, fail });
   panel.append(output); root.append(panel);

@@ -87,6 +87,10 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
    if(profile!=='FundProvisioning'&&!await page.$eval('.creation-workflow',el=>!el.innerText.includes('Controller C: not provisioned')))continue;
    const exists=await page.$$eval('button',(els,label)=>els.some(el=>el.textContent.trim()===label),label);if(exists)await reauthenticate(label);
   }}
+ async function openManagement(){
+  await page.waitForSelector('.control-panel',{timeout:90000});
+  if(await page.$('.report-management:not([open]) > summary'))await exactControl(page,'summary','Manage this neuron').click();
+ }
  async function refresh(){await press('Refresh independent chain evidence');await idle();}
  async function resume(saved){
   await page.evaluate(()=>location.hash='#/resume');
@@ -108,17 +112,17 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   }
   async function authenticateFor(label){await reauthenticate(label);prompts.push(label);}
   async function heading(text){await page.waitForFunction(text=>[...document.querySelectorAll('.creation-card h2')].some(h=>h.textContent===text),{timeout:90000},text);}
-  async function journalSnapshot(){
+  async function journalSnapshot(exclude){
    await idle();
-   const json=await page.evaluate(()=>new Promise((resolve,reject)=>{
+   const json=await page.evaluate(exclude=>new Promise((resolve,reject)=>{
     const open=indexedDB.open('dendrite-creation-journal',1);
     open.onerror=()=>reject(open.error);
     open.onsuccess=()=>{
      const db=open.result,tx=db.transaction('receipts','readonly'),rows=tx.objectStore('receipts').getAll();
-     tx.oncomplete=()=>{db.close();if(rows.result.length===1)resolve(rows.result[0].json);else reject(Error('Expected one saved creation'));};
+     tx.oncomplete=()=>{db.close();const matches=rows.result.filter(row=>JSON.parse(row.json).plan.creation_id!==exclude);if(matches.length===1)resolve(matches[0].json);else reject(Error('Expected one matching saved creation'));};
      tx.onabort=()=>{db.close();reject(tx.error);};
     };
-   }));
+   }),exclude);
    return {json,value:JSON.parse(json)};
   }
   await page.setViewport({width:1440,height:900});
@@ -128,24 +132,40 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   await page.waitForFunction(()=>document.querySelector('[name=manager-choice]')?.value==='11',{timeout:60000});
   await visible('Continue to cost review',true);await heading('Review setup costs');await idle();
   await page.screenshot({path:`${directory}/creation-guided-desktop.png`});
-  const original=await journalSnapshot();
-  if(original.value.version!==3||original.value.plan.stake_e8s!=='100000000')throw Error('Guided creation failed to bind the fixture minimum');
+  const prior=await journalSnapshot(),priorId=prior.value.plan.creation_id;
+  const costAtApproval=await page.$eval('.creation-workflow',root=>{
+   const approve=[...root.querySelectorAll('button')].find(button=>button.textContent==='Approve test setup');
+   const text=approve?.parentElement.innerText??'';
+   return ['estimated wallet debit','maximum wallet debit','funding transfer fee','locked neuron stake','non-refundable setup cost','fixed withdrawal account ending','separately grant'].every(term=>text.includes(term))
+     &&[...root.querySelectorAll('details:not([open]) > summary')].some(summary=>summary.textContent==='Cost details');
+  });
+  if(!costAtApproval)throw Error('Approval omitted material costs or terms from the visible review');
+  await visible('Edit setup');await page.waitForFunction(()=>document.querySelector('[name=manager-choice]')?.value==='11');
+  await visible('Continue to cost review');await heading('Review setup costs');await idle();
+  const original=await journalSnapshot(priorId),id=original.value.plan.creation_id;
+  if(original.value.version!==3||original.value.plan.stake_e8s!=='100000000'||original.value.plan.return_account!==prior.value.plan.return_account
+    ||(await journalSnapshot(id)).value.plan_digest!==prior.value.plan_digest)throw Error('Editing failed to keep the original receipt, fixed destination or stake minimum');
+  await page.reload({waitUntil:'domcontentloaded'});await authenticateFor('Sign in with Internet Identity');
+  await page.evaluate(()=>location.hash='#/resume');
+  await page.waitForFunction(()=>[...document.querySelectorAll('.creation-saved')].filter(row=>row.innerText.includes('Draft — no funding recorded')).length===2);
+  await page.locator(`::-p-xpath(//div[contains(@class,'creation-saved')][p[normalize-space(.)='Draft reference ${id.slice(-8)}']]/button)`).setVisibility('visible').click();
+  await heading('Review setup costs');await idle();
+  await writeEvidence(`${directory}/creation-draft-edit.json`,JSON.stringify({edit:true,reloaded:true,reauthenticated:true,fixedReturnAccountPreserved:true,originalReceiptPreserved:true,approvalTermsVisible:true}));
   await visible('Approve test setup');await heading('Add funds for setup');
   await page.setViewport({width:390,height:844});
   await page.screenshot({path:`${directory}/creation-guided-mobile.png`,fullPage:true});
   if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('The guided funding screen overflows at 390 pixels');
   await writeEvidence(`${directory}/creation-plan.json`,original.json);
   await waitSignal('creation-funding-ready');
-  await page.reload({waitUntil:'domcontentloaded'});await authenticateFor('Sign in with Internet Identity');
-  await page.evaluate(()=>location.hash='#/resume');await visible('Open creation',true);await heading('Review setup costs');
-  await visible('Approve test setup');
+  await idle();
+  if(await page.$$eval('button',buttons=>buttons.some(button=>button.textContent==='Edit setup'&&button.getClientRects().length)))throw Error('A funded draft exposes setup editing');
   await authenticateFor('Continue with Internet Identity to fund setup');
   await authenticateFor('Continue with Internet Identity to install the controller');
-  const installed=await journalSnapshot();await writeEvidence(`${directory}/creation-controller-installed.json`,installed.json);
+  const installed=await journalSnapshot(priorId);await writeEvidence(`${directory}/creation-controller-installed.json`,installed.json);
   await waitSignal('creation-stake-ready');
   await authenticateFor('Continue with Internet Identity to configure the neuron');
   await heading('Your test Dendrite is ready');await idle();
-  const ready=await journalSnapshot();
+  const ready=await journalSnapshot(priorId);
   if(ready.value.plan.creation_id!==original.value.plan.creation_id)throw Error('Reopening changed the original creation ID');
   await writeEvidence(`${directory}/creation-configured.json`,ready.json);
   await page.screenshot({path:`${directory}/creation-guided-ready.png`});
@@ -379,18 +399,18 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   saved=await save();await writeEvidence(`${directory}/creation-finalised.json`,saved.json);
   await waitSignal('creation-finalisation-verified');
   await page.click(`a[href="#/neuron/${t}"]`);
-  await page.waitForSelector('.control-panel',{timeout:90000});
+  await openManagement();
   await visible('Review voting-power refresh');await page.waitForSelector('.transaction-review');await page.click('[name=confirmation]');await visible('Submit exact reviewed request');
   await page.waitForFunction(()=>/Proposal ID: \d+/.test(document.body.innerText),{timeout:90000});
   const post=await page.$eval('body',el=>/Proposal ID: (\d+)/.exec(el.innerText)[1]);
   for(const manager of fixture.managers.slice(1,3)){
    const participant=participants[fixture.managers.indexOf(manager)];page=participant.page;await page.bringToFront();await ensureManagerSession(participant);
    await page.evaluate(t=>location.hash=`#/neuron/${t}`,t);
-   await page.waitForSelector('.control-panel select',{timeout:90000});
+   await openManagement();
    await page.select('.control-panel select',String(manager));await fill('management-proposal',post);await visible('Review manager vote');await page.waitForSelector('.transaction-review');await page.click('[name=confirmation]');await visible('Submit exact reviewed request');
    await page.waitForFunction(()=>!document.querySelector('.transaction-review'),{timeout:90000});
   }
-  page=restoredCreator;await screen('management',[1280,430,390,375,320]);
+  page=restoredCreator;await openManagement();await screen('management',[1280,430,390,375,320]);
   await writeEvidence(`${directory}/creation-post-final-management.json`,JSON.stringify({proposal:post,target:t,controller:c}));
   await waitSignal('creation-browser-verified');
   await writeEvidence(`${directory}/production-v3-journey.json`,JSON.stringify({entry:'landing page Create a Dendrite link',receipt_version:saved.value.version,creation:saved.value.plan.creation_id,controller:c,neuron:t,registration,rehearsal,post_final_management:post,original_payment:payment.request_binding.request_id,original_rehearsal:proposalIntent.request_binding.request_id,receipt_restored_in_fresh_context:true,readiness_recovered_after_lost_reply:lostReadiness.faultRequestIds[0]}));
@@ -558,7 +578,7 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   await writeEvidence(`${directory}/creation-finalised.json`,JSON.stringify((await save()).value));await waitSignal('creation-finalisation-verified');
   await page.evaluate(t=>location.hash=`#/neuron/${t}`,t);await page.waitForSelector('.control-panel',{timeout:90000});await press('Review voting-power refresh');await page.waitForSelector('.transaction-review');await page.click('[name=confirmation]');await press('Submit exact reviewed request');
   await page.waitForFunction(()=>/Proposal ID: \d+/.test(document.body.innerText),{timeout:90000});const post=await page.$eval('body',el=>/Proposal ID: (\d+)/.exec(el.innerText)[1]);
-  for(const manager of fixture.managers.slice(1,3)){page=participants[fixture.managers.indexOf(manager)].page;await page.bringToFront();await page.evaluate(t=>location.hash=`#/neuron/${t}`,t);await page.waitForSelector('.control-panel select',{timeout:90000});await page.select('.control-panel select',String(manager));await fill('management-proposal',post);await press('Review manager vote');await page.waitForSelector('.transaction-review');await page.click('[name=confirmation]');await press('Submit exact reviewed request');await page.waitForFunction(()=>!document.querySelector('.transaction-review'),{timeout:90000});}
+  for(const manager of fixture.managers.slice(1,3)){page=participants[fixture.managers.indexOf(manager)].page;await page.bringToFront();await page.evaluate(t=>location.hash=`#/neuron/${t}`,t);await openManagement();await page.select('.control-panel select',String(manager));await fill('management-proposal',post);await press('Review manager vote');await page.waitForSelector('.transaction-review');await page.click('[name=confirmation]');await press('Submit exact reviewed request');await page.waitForFunction(()=>!document.querySelector('.transaction-review'),{timeout:90000});}
   page=user.page;await writeEvidence(`${directory}/creation-post-final-management.json`,JSON.stringify({proposal:post,target:t,controller:c}));
  }
  await waitSignal('creation-browser-verified');if(denied.length)throw Error('Creation browser attempted non-local traffic');

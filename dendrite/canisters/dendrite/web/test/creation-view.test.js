@@ -61,7 +61,12 @@ test("guided creation shows the reviewed costs and pauses at the matching author
   f.c.observed={fundingBalance:500000000n,quote:{fee:10000n,cyclesFee:100000000n,rate:{xdr_permyriad_per_icp:50000n}}};
   f.view.render(f.root);
   assert.match(f.root.textContent,/Review setup costs/);
-  assert.match(f.root.textContent,/2\.40046 ICP estimated total/);
+  assert.match(f.root.textContent,/2\.40056 ICP estimated wallet debit/);
+  assert.match(f.root.textContent,/3\.0003 ICP maximum wallet debit/);
+  assert.match(f.root.textContent,/one 0\.0001 ICP funding transfer fee/);
+  assert.match(f.root.textContent,/0\.40046 ICP estimated non-refundable setup cost/);
+  assert.match(f.root.textContent,new RegExp(`fixed withdrawal account ending ${f.c.receipt.plan.return_account.slice(-8)}`));
+  assert.match(f.root.textContent,/separately grant the required signing permissions/);
   assert.ok(!find(f.root,"stakeIcp"));
   assert.equal(f.calls.length,0);
   await button(f.root,"Approve test setup").click();
@@ -402,8 +407,8 @@ test("guided production separates setup costs from the proposer’s Governance e
       managerNames:["First","Second","Third","Fourth","Fifth"],
     };
     f.view.render(f.root);
-    assert.match(f.root.textContent,/2\.40046 ICP estimated total/);
-    assert.match(f.root.textContent,/2 ICP becomes neuron stake/);
+    assert.match(f.root.textContent,/2\.40056 ICP estimated wallet debit/);
+    assert.match(f.root.textContent,/2 ICP becomes locked neuron stake/);
     assert.match(f.root.textContent,/50 ICP for rejected registration and 0\.01 ICP for rehearsal/);
     assert.match(f.root.textContent,/Governance \(First, Second, Third\)/);
     assert.ok(button(f.root,"Save creation receipt"));
@@ -468,4 +473,27 @@ test("guided v3 rehearsal uses the bound proposal, checks its result, and acknow
     await button(f.root,"Acknowledge controller balance").click();
     assert.deepEqual(f.calls.at(-1).args,[{confirmed:true}]);
   } finally { f.close(); }
+});
+
+
+test("unfunded draft editing restores the setup and clears approval before a new review",async()=>{
+ const f=mount({canEditDraft:true,discoverManagers:async()=>[]});try{
+  Object.assign(f.c.receipt,{version:3,canister_id:null,neuron_id:null});
+  f.c.observed={quote:{fee:10000n,cyclesFee:100000000n,rate:{xdr_permyriad_per_icp:50000n}}};
+  f.view.render(f.root);
+  await button(f.root,"Edit setup").click();
+  assert.match(f.root.textContent,/separate unfunded draft/);
+  assert.match(f.root.textContent,/original draft and its funding account remain/);
+  assert.ok(!button(f.root,"Approve test setup"));
+  assert.ok(!find(f.root,"returnAccount"));
+  await button(f.root,"Cancel editing").click();
+  assert.ok(button(f.root,"Approve test setup"));
+  f.c.observed.minimumChanged=true;
+  f.view.render(f.root);
+  assert.ok(button(f.root,"Review updated costs"));
+  assert.ok(!button(f.root,"Approve test setup"));
+  f.c.canEditDraft=false;
+  f.view.render(f.root);
+  assert.ok(!button(f.root,"Edit setup"));
+ }finally{f.close();}
 });

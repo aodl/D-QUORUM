@@ -554,6 +554,27 @@ try {
   await activateControl(page,'[aria-label="Copy raw report"]');
   assert.equal(failureRequests.length, 0, "failure-fixture filters or Raw report triggered a request");
   await page.screenshot({ path: join(evidenceDirectory, "deterministic-controller-failures.png"), fullPage: true });
+  await page.setViewport({ width: 320, height: 900 });
+  await page.goto(`${failureUrl}?status=following`, { waitUntil: "networkidle0" });
+  for (const [id, reason, detail] of [
+    ["DENDRITE-KNOWN-003", /No committed topics are configured/, /at least one committed topic/],
+    ["DENDRITE-DEFAULT-001", /Governance.*follows 11, 12/, /This topic has no configured followee/],
+    ["DENDRITE-DEFAULT-002", /Catch-all has no configured followee/, /exactly one approved default/],
+  ]) {
+    const selector = `.rule-summary-row[data-rule-id="${id}"]`;
+    await page.$eval(selector, row => {
+      const group = row.closest(".rule-group");
+      if (group) {
+        const toggle = group.querySelector(".rule-group-toggle");
+        if (toggle?.getAttribute("aria-expanded") === "false") toggle.click();
+      }
+    });
+    assert.match(await page.$eval(`${selector} .rule-reason`, node => node.textContent), reason);
+    await activateControl(page,`${selector} .rule-toggle`);
+    assert.match(await page.$eval(`${selector} + .rule-detail-row`, node => node.innerText), detail);
+  }
+  await page.screenshot({ path: join(evidenceDirectory, "following-failure-explanations-320.png"), fullPage: true });
+  await page.setViewport({ width: 1440, height: 1000 });
   await page.goto(`${failureUrl}?status=compliant`, { waitUntil: "networkidle0" });
   assert.equal(await page.$eval(".header-verdict", node=>node.textContent),"Compliant");
   assert.equal(await page.$eval(".neuron-id > span",node=>node.textContent),"42");

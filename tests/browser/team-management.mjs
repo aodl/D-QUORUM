@@ -28,8 +28,47 @@ async function click(page,label){await page.bringToFront();const buttons=await p
 async function waitSignal(name){for(let n=0;n<1200;n++){try{return JSON.parse(await readFile(`${directory}/${name}.json`,'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;}await pause(500);}throw Error(`coordinator timeout: ${name}`);}
 async function guard(page){page.on('response',response=>{if(response.status()<400)return;const url=new URL(response.url());if(url.hostname==='id.ai.localhost')console.error(JSON.stringify({phase:'II public HTTP failure',status:response.status(),origin:url.origin,path:url.pathname}));});page.on('dialog',async d=>{console.error('local UI dialog: '+d.type());await d.dismiss();});await page.setRequestInterception(true);page.on('request',r=>{const u=new URL(r.url());if(!['localhost','127.0.0.1'].includes(u.hostname)&&!u.hostname.endsWith('.localhost')&&!['data:','blob:'].includes(u.protocol)){denied.push(u.origin);r.abort();}else {if(u.pathname.includes('/canister/rrkah-fqaaa-aaaaa-aaaaq-cai/'))events.push({method:r.method(),path:u.pathname});const hold=preflightHolds.get(page);if(hold&&u.pathname.includes(`/canister/${new URL(origin).hostname.split('.')[0]}/call`)){preflightHolds.delete(page);hold(r);}else r.continue();}});}
 async function routeToTarget(page){await page.evaluate(()=>{location.hash='';});await page.evaluate(()=>{location.hash='#/neuron/100';});await page.waitForSelector('.control-panel',{timeout:90000});}
+async function openManagement(page){
+ const summary=page.locator('.report-management:not([open]) > summary');
+ if(await page.$('.report-management:not([open]) > summary'))await summary.click();
+}
+async function reportHierarchy(page,signedIn){
+ await page.waitForSelector('.report-header h1',{visible:true,timeout:90000});
+ for(const width of [1280,320]){
+  await page.setViewport({width,height:900});
+  const valid=await page.evaluate(signedIn=>{
+   const header=document.querySelector('.report-header'),manage=document.querySelector('.report-management');
+   if(!header.querySelector('.header-metrics')||header.getBoundingClientRect().top+scrollY>400)return false;
+   if(!signedIn)return !manage;
+   return manage&&!manage.open&&!manage.querySelector('.advanced-commands')?.open
+     &&Boolean(header.compareDocumentPosition(manage)&Node.DOCUMENT_POSITION_FOLLOWING)
+     &&!Array.from(manage.querySelectorAll('button,input,select')).some(control=>control.getClientRects().length);
+  },signedIn);
+  if(!valid)throw Error(`Report identity displaced or controls opened at ${width}px (signed in: ${signedIn})`);
+ }
+ await page.setViewport({width:1280,height:900});
+}
+async function managementLabels(page){
+ const role=(name,type='combobox')=>page.locator(`::-p-aria([name="${name}"][role="${type}"])`).setVisibility('visible');
+ const names=['Proposer manager','Topic for single-list replacement','Target vote choice','Manager vote choice','Configure operation','Configure visibility','Disburse maturity destination type','Topic to replace'];
+ for(const name of names.slice(0,4))await role(name).wait();
+ await page.click('.advanced-commands > summary');
+ await role('Configure operation').wait();
+ await role('Additional dissolve delay (seconds)','textbox').wait();
+ await role('Configure operation').fill('SetVisibility');
+ await role('Configure visibility').wait();
+ if(await page.$eval('[name=configure-value]',input=>input.getClientRects().length))throw Error('Configure kept an irrelevant value visible');
+ await role('Configure operation').fill('AddHotKey');
+ await role('Hotkey principal to add','textbox').wait();
+ for(const name of names.slice(-2))await role(name).wait();
+ const unlabeled=await page.$$eval('.control-panel input:not([type=hidden]),.control-panel select',controls=>controls.filter(control=>!control.labels?.length&&control.getClientRects().length).map(control=>control.name));
+ if(unlabeled.length)throw Error('Visible management fields missing labels: '+unlabeled.join(','));
+ await page.click('.advanced-commands > summary');
+ return names;
+}
+
 async function reviewManagers(page,manager){
- await page.select('.control-panel select',String(manager));await page.select('select[name=topic]','1');
+ await openManagement(page);await page.select('.control-panel select',String(manager));await page.select('select[name=topic]','1');
  await page.$eval('input[name=followees]',el=>{el.value='';});await page.type('input[name=followees]','11,12,13,21,22');
  if(!await click(page,'Review following replacement'))throw Error('manager review missing');
 }
@@ -255,16 +294,21 @@ try{
  const users=[];for(let i=0;i<4;i++)users.push(await authenticate(i));
  await writeEvidence(`${directory}/principals.json`,JSON.stringify(users.map(u=>u.principal)));
  await waitSignal('provisioned');
- const outsider=users[3].page;await routeToTarget(outsider);
+ const outsider=users[3].page;await routeToTarget(outsider);await reportHierarchy(outsider,true);await openManagement(outsider);
  await outsider.waitForFunction(()=>document.body.innerText.includes('This principal has no authority over a Found target manager'),{timeout:90000});
  if(await outsider.$('input[name=followees]'))throw Error('unlisted manager identity exposed mutation controls');
  const outsiderCalls=await outsider.evaluate(()=>fixtureMutationFault.state().mutationRequests);if(outsiderCalls!==0)throw Error('unlisted manager sent a mutation');
  await writeEvidence(`${directory}/wrong-manager.json`,JSON.stringify({realIIPrincipal:users[3].principal,initialManager:21,notInInitialElectorate:true,noMutationControl:true,mutationRequests:outsiderCalls}));
+ const anonymous=await browser.newPage();await guard(anonymous);
+ await anonymous.goto(new URL('/#/neuron/100',origin).href,{waitUntil:'domcontentloaded'});await reportHierarchy(anonymous,false);await anonymous.close();
  const page=users[0].page;
  const publicEvidence=await page.evaluate(async()=>await (await import('/generated/evidence-probe.js')).inspect());
  await writeEvidence(`${directory}/public-evidence.json`,JSON.stringify(publicEvidence));
  console.error(JSON.stringify({phase:'anonymous public evidence',...publicEvidence}));await page.evaluate(()=>{location.hash='#/neuron/100';});
  await page.waitForSelector('.control-panel',{timeout:90000});
+ await reportHierarchy(page,true);await openManagement(page);
+ const namedControls=await managementLabels(page);
+ await writeEvidence(`${directory}/report-management-ui.json`,JSON.stringify({signedOut:true,signedInManager:true,signedInWithoutAuthority:true,widths:[1280,320],managementCollapsed:true,advancedCollapsed:true,namedControls}));
  await page.select('.control-panel select','11');await page.select('select[name=topic]','1');
  await page.type('input[name=followees]','11,12,13,21,22');
  if(!await click(page,'Review following replacement'))throw Error('management review control missing');
@@ -279,7 +323,7 @@ try{
  await writeEvidence(`${directory}/submitted.json`,JSON.stringify({id}));
  for(let index=1;index<3;index++){
  const voter=users[index].page;await voter.evaluate(()=>{location.hash='#/neuron/100';});await voter.waitForSelector('.control-panel',{timeout:90000});
- await voter.select('.control-panel select',String(11+index));
+ await openManagement(voter);await voter.select('.control-panel select',String(11+index));
  await voter.type('input[name=management-proposal]',id);await click(voter,'Review manager vote');await voter.waitForSelector('.transaction-review',{timeout:90000});await voter.click('input[name=confirmation]');await click(voter,'Submit exact reviewed request');
  await voter.waitForFunction(proposal=>document.body.innerText.includes(`Operation: Manager vote Yes on proposal ${proposal}.`)&&!document.querySelector('.transaction-review'),{timeout:90000},id);
  }
@@ -291,7 +335,7 @@ try{
  const maturity=await waitSignal('maturity-ready');
  for(let index=0;index<2;index++){
   const voter=users[index].page;await voter.evaluate(target=>{location.hash=`#/neuron/${target}`;},maturity.target);await voter.waitForSelector('.control-panel',{timeout:90000});
-  await voter.select('.control-panel select',String(11+index));
+  await openManagement(voter);await voter.select('.control-panel select',String(11+index));
   await voter.type('input[name=management-proposal]',maturity.id);await click(voter,'Review manager vote');await voter.waitForSelector('.transaction-review',{timeout:90000});await voter.click('input[name=confirmation]');await click(voter,'Submit exact reviewed request');
   await voter.waitForFunction(proposal=>document.body.innerText.includes(`Operation: Manager vote Yes on proposal ${proposal}.`)&&!document.querySelector('.transaction-review'),{timeout:90000},maturity.id);
  }

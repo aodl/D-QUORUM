@@ -163,12 +163,12 @@ const contrast = (left, right) => {
   return (values[0] + .05) / (values[1] + .05);
 };
 
-function render(verificationKind = "Consensus", options = {}) {
+function render(verificationKind = "Consensus", options = {}, model = report()) {
   const prior = globalThis.document;
   globalThis.document = { createElement: (tag) => new FakeNode(tag) };
   const root = new FakeNode("main");
   try {
-    renderReport(root, { report: report(), verificationKind }, options);
+    renderReport(root, { report: model, verificationKind }, options);
     return root;
   } finally {
     globalThis.document = prior;
@@ -436,6 +436,46 @@ test("every parity failure produces a factual diagnostic with safe structured fa
     }
   }
   assert(failures > 20, "focused parity failures were not exercised");
+});
+
+test("failed following and commitment rules name observed facts in the report", () => {
+  const source = report();
+  source.committed_topics = [];
+  source.non_committed_topics = [
+    { topic: 0, followee_ids: [] },
+    { topic: 4, followee_ids: [11n, 12n] },
+    { topic: 17, followee_ids: [] },
+  ];
+  const missing = statusRule("DENDRITE-KNOWN-003", "Fail");
+  const catchAll = statusRule("DENDRITE-DEFAULT-002", "Fail", { relevant_topic: [0] });
+  const unexpected = statusRule("DENDRITE-DEFAULT-001", "Fail", { relevant_topic: [4] });
+  const absent = statusRule("DENDRITE-DEFAULT-001", "Fail", { relevant_topic: [17] });
+  source.rules = [missing, catchAll, unexpected, absent];
+  const root = render("Preliminary", {}, source);
+  const textOf = (node) => walk(node, item => Boolean(item.textContent)).map(item => item.textContent).join(" ");
+  const notices = [
+    ["DENDRITE-KNOWN-003", /No committed topics are configured.*at least one committed topic/i],
+    ["DENDRITE-DEFAULT-002", /Catch-all has no configured followee.*exactly one approved default/i],
+    ["DENDRITE-DEFAULT-001", /2 of 2 topic evaluations fail.*Governance.*follows 11, 12/i],
+  ];
+  for (const [id, reason] of notices) {
+    const summary = byAttribute(root, "data-rule-id", id)[0];
+    assert.match(textOf(summary), reason);
+  }
+  assert.match(textOf(root), /This topic has no configured followee/);
+  assert.match(textOf(root), /This topic follows 11, 12/);
+
+  const diagnose = (entry) => buildRuleDiagnostic({
+    report: source, entry, requirement: ruleDescription(entry.rule_id),
+  });
+  source.target = [];
+  const unavailable = diagnose(statusRule("DENDRITE-DEFAULT-002", "Indeterminate", { relevant_topic: [0] }));
+  assert.doesNotMatch(unavailable.conciseReason, /has no configured followee/);
+  source.target = report().target;
+  source.non_committed_topics = [];
+  assert.doesNotMatch(diagnose(catchAll).conciseReason, /has no configured followee/);
+  source.committed_topics = report().committed_topics;
+  assert.doesNotMatch(diagnose(missing).conciseReason, /No committed topics are configured/);
 });
 
 test("mixed aggregates expose precedence, safe future IDs, and direct status terminology", () => {

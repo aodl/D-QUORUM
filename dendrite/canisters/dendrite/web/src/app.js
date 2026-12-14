@@ -451,28 +451,32 @@ export function createApplication({
     return [announcer, header];
   }
 
-  function managementSection(report) {
+  function managementSection(report, expanded = false) {
     const section = document.createElement("section");
     section.className = "account-workspace";
     currentTransactionNotices = transactionNotices();
     if (currentTransactionNotices.children.length) section.append(currentTransactionNotices);
     if (authenticatedPrincipal && report
       && transactionPipeline.state !== "outcome-unknown") {
-      renderManagerAuthority(section, report, authenticatedPrincipal);
-      if (authenticationTransition === "none" && authenticatedSession && authenticatedNnsActor) renderControlPanel(section, {
+      const management = element("details", undefined, "report-management");
+      management.open = expanded;
+      management.append(element("summary", "Manage this neuron"));
+      renderManagerAuthority(management, report, authenticatedPrincipal);
+      if (authenticationTransition === "none" && authenticatedSession && authenticatedNnsActor) renderControlPanel(management, {
         report,
         session: authenticatedSession,
         nnsActor: authenticatedNnsActor,
         pipeline: transactionPipeline,
         onSettlement: settleTransaction,
       });
+      section.append(management);
     }
     return section;
   }
 
-  function appendChrome(report) {
+  function appendChrome() {
     root.append(navigationBar());
-    const workspace = managementSection(report);
+    const workspace = managementSection();
     if (workspace.children.length) root.append(workspace);
   }
 
@@ -484,16 +488,18 @@ export function createApplication({
     }
     const match = /^#\/neuron\/([1-9][0-9]*)$/.exec(location.hash);
     if (match && currentView === "report" && currentPreliminaryReport && currentPreliminaryNeuronId === match[1]) {
-      const id = match[1];
+      const expanded = root.querySelector?.(".report-management")?.open === true;
       const content = document.createElement("div");
       renderReport(content, {
         verificationKind: "Preliminary",
         report: currentPreliminaryReport,
         provenance: currentPreliminaryProvenance,
-      }, { copyText });
+      }, { copyText, afterHeader: () => {
+        const workspace = managementSection(currentPreliminaryReport, expanded);
+        if (workspace.children.length) content.append(workspace);
+      } });
       clear(root);
-      appendChrome(currentPreliminaryReport);
-      root.append(...content.children, resources());
+      root.append(navigationBar(), ...content.children, resources());
     } else if (!match) {
       renderLanding();
     }

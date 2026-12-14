@@ -1,5 +1,5 @@
 import { Principal } from "@icp-sdk/core/principal";
-import { element } from "./dom.js";
+import { controlLabel, element } from "./dom.js";
 import { parseIcpToE8s, buildAdvancedCommand, prepareStandardSetFollowing } from "./transaction.js";
 import { TOPIC_LABELS } from "./compliance-view.js";
 
@@ -25,9 +25,9 @@ const hex32 = (value, label) => {
 const csvIds = (value) => value === "" ? [] : value.split(",").map((part) => part.trim());
 
 export function renderAdvancedCommands(root, context) {
-  const section = document.createElement("section");
+  const section = document.createElement("details");
   section.className = "advanced-commands";
-  section.append(element("h3", "Advanced Neuron Management commands"), element("p", "These operations are secondary. Standard-breaking or destructive requests require typing the target neuron ID during final confirmation."));
+  section.append(element("summary", "Advanced Neuron Management commands"), element("p", "These operations are secondary. Standard-breaking or destructive requests require typing the target neuron ID during final confirmation."));
   const review = async (command, operation, highRisk = false) => context.showReview(await context.pipeline.reviewProposal({ targetId: context.report.neuron_id, managerId: context.managerId(), innerCommand: command, operation, highRisk }));
   const run = (action) => async () => { try { await action(); } catch (error) { context.fail(error); } };
 
@@ -35,7 +35,26 @@ export function renderAdvancedCommands(root, context) {
   const configureKind = choice([["IncreaseDissolveDelay","Increase dissolve delay"],["SetDissolveTimestamp","Set dissolve timestamp"],["StartDissolving","Start dissolving"],["StopDissolving","Stop dissolving"],["AddHotKey","Add target hotkey"],["RemoveHotKey","Remove target hotkey"],["JoinCommunityFund","Join community fund"],["LeaveCommunityFund","Leave community fund"],["ChangeAutoStakeMaturity","Change auto-stake maturity"],["SetVisibility","Set visibility"]]);
   const configureValue = field("configure-value", "Seconds, principal, true/false, or visibility code");
   const visibilityChoice = choice([["1", "Private"], ["2", "Public"]]); visibilityChoice.name = "configure-visibility"; visibilityChoice.value = "2";
-  configure.append(configureKind, configureValue, visibilityChoice, button("Review Configure", run(async () => {
+  const valueText = element("span"), valueLabel = controlLabel("", configureValue);
+  valueLabel.replaceChildren(valueText, configureValue);
+  const visibilityLabel = controlLabel("Configure visibility", visibilityChoice);
+  const valueLabels = {
+    IncreaseDissolveDelay: "Additional dissolve delay (seconds)",
+    SetDissolveTimestamp: "Dissolve timestamp (Unix seconds)",
+    AddHotKey: "Hotkey principal to add",
+    RemoveHotKey: "Hotkey principal to remove",
+    ChangeAutoStakeMaturity: "Auto-stake enabled (true or false)",
+  };
+  const updateConfigureFields = () => {
+    const text = valueLabels[configureKind.value];
+    valueLabel.hidden = !text;
+    valueText.textContent = text ?? "";
+    configureValue.placeholder = "";
+    visibilityLabel.hidden = configureKind.value !== "SetVisibility";
+  };
+  configureKind.addEventListener("change", updateConfigureFields);
+  updateConfigureFields();
+  configure.append(controlLabel("Configure operation", configureKind), valueLabel, visibilityLabel, button("Review Configure", run(async () => {
     const kind = configureKind.value; const value = configureValue.value; let fields = { configureKind: kind };
     switch (kind) {
       case "IncreaseDissolveDelay": fields.seconds = Number(value); break;
@@ -50,26 +69,36 @@ export function renderAdvancedCommands(root, context) {
 
   const spawn = box("Spawn", "Spawn moves maturity into a newly created neuron. A self-authenticating user controller is mandatory; omission would fall back to the blackholed Dendrite target controller and fail.");
   const spawnPercent = field("spawn-percent", "Optional percentage 1–100"), spawnController = field("spawn-controller", "Required self-authenticating user principal"), spawnNonce = field("spawn-nonce", "Optional nonce");
-  spawn.append(spawnPercent, spawnController, spawnNonce, button("Review Spawn", run(() => review(buildAdvancedCommand("Spawn", { percentage: optionalPercent(spawnPercent.value), newController: spawnController.value, nonce: optionalNat(spawnNonce.value) }), "Spawn from target maturity", true))));
+  spawn.append(controlLabel("Spawn percentage (optional)", spawnPercent), controlLabel("New neuron controller", spawnController), controlLabel("Spawn nonce (optional)", spawnNonce), button("Review Spawn", run(() => review(buildAdvancedCommand("Spawn", { percentage: optionalPercent(spawnPercent.value), newController: spawnController.value, nonce: optionalNat(spawnNonce.value) }), "Spawn from target maturity", true))));
 
   const split = box("Split", "Moves stake to a child neuron.");
   const splitAmount = field("split-amount", "Exact ICP amount"), splitMemo = field("split-memo", "Optional memo");
-  split.append(splitAmount, splitMemo, button("Review Split", run(() => review(buildAdvancedCommand("Split", { amountE8s: parseIcpToE8s(splitAmount.value), memo: optionalNat(splitMemo.value) }), "Split target stake", true))));
+  split.append(controlLabel("Split amount in ICP", splitAmount), controlLabel("Split memo (optional)", splitMemo), button("Review Split", run(() => review(buildAdvancedCommand("Split", { amountE8s: parseIcpToE8s(splitAmount.value), memo: optionalNat(splitMemo.value) }), "Split target stake", true))));
 
   const claim = box("Claim or refresh cached stake", "Refreshes cached ledger stake and is different from RefreshVotingPower.");
   claim.append(button("Review ClaimOrRefresh", run(() => review(buildAdvancedCommand("ClaimOrRefresh"), "Refresh target cached ledger stake"))));
 
   const merge = box("Merge", "Source stake, maturity, and age may move into the target; Governance validates controller and state requirements.");
   const mergeSource = field("merge-source", "Source neuron ID");
-  merge.append(mergeSource, button("Review Merge", run(() => review(buildAdvancedCommand("Merge", { sourceNeuronId: mergeSource.value }), "Merge source neuron into target", true))));
+  merge.append(controlLabel("Merge source neuron ID", mergeSource), button("Review Merge", run(() => review(buildAdvancedCommand("Merge", { sourceNeuronId: mergeSource.value }), "Merge source neuron into target", true))));
 
   const stake = box("Stake maturity", "Omitting percentage uses the NNS default.");
   const stakePercent = field("stake-percent", "Optional percentage 1–100");
-  stake.append(stakePercent, button("Review StakeMaturity", run(() => review(buildAdvancedCommand("StakeMaturity", { percentage: optionalPercent(stakePercent.value) }), "Stake target maturity"))));
+  stake.append(controlLabel("Maturity percentage to stake (optional)", stakePercent), button("Review StakeMaturity", run(() => review(buildAdvancedCommand("StakeMaturity", { percentage: optionalPercent(stakePercent.value) }), "Stake target maturity"))));
 
   const maturity = box("Disburse maturity", "A destination is mandatory because proposal execution uses the blackholed target-controller context.");
   const maturityPercent = field("maturity-percent", "Percentage 1–100"), destinationKind = choice([["icrc","ICRC account"],["legacy","Legacy account identifier"]]), owner = field("maturity-owner", "ICRC owner principal"), destinationBytes = field("maturity-bytes", "Optional subaccount or legacy identifier: 64 hex characters"); destinationKind.name = "maturity-destination"; destinationKind.value = "icrc";
-  maturity.append(maturityPercent, destinationKind, owner, destinationBytes, button("Review DisburseMaturity", run(() => {
+  const ownerLabel = controlLabel("ICRC owner principal", owner);
+  const destinationLabel = controlLabel("", destinationBytes), destinationText = element("span");
+  destinationLabel.replaceChildren(destinationText, destinationBytes);
+  const updateDestinationFields = () => {
+    const legacy = destinationKind.value === "legacy";
+    ownerLabel.hidden = legacy;
+    destinationText.textContent = legacy ? "Legacy account identifier (64 hex characters)" : "ICRC subaccount (optional, 64 hex characters)";
+  };
+  destinationKind.addEventListener("change", updateDestinationFields);
+  updateDestinationFields();
+  maturity.append(controlLabel("Maturity percentage to disburse (1–100)", maturityPercent), controlLabel("Disburse maturity destination type", destinationKind), ownerLabel, destinationLabel, button("Review DisburseMaturity", run(() => {
     const fields = { percentage: Number(maturityPercent.value) };
     if (destinationKind.value === "legacy") fields.accountIdentifier = hex32(destinationBytes.value, "Account identifier");
     else fields.account = { owner: Principal.fromText(owner.value).toText(), ...(destinationBytes.value ? { subaccount: hex32(destinationBytes.value, "Subaccount") } : {}) };
@@ -78,12 +107,11 @@ export function renderAdvancedCommands(root, context) {
 
   const following = box("Set following", "Each explicit row replaces one recognised topic with zero to fifteen unique followees. Candidate restrictions are the same as the single-topic workflow.");
   const rows = document.createElement("div");
+  const replacements = [];
   const addRow = () => {
     const row = element("div", undefined, "follow-replacement-row");
     const topic = topicChoice();
-    topic.ariaLabel = "Topic to replace";
     const followees = field("set-followees", "Complete replacement; empty clears where permitted");
-    followees.ariaLabel = "Replacement followee neuron IDs";
     const fixed = element("span", "");
     const update = () => {
       const code = Number(topic.value);
@@ -92,13 +120,14 @@ export function renderAdvancedCommands(root, context) {
     };
     topic.addEventListener("change", update);
     update();
-    row.append(topic, followees, fixed);
+    row.append(controlLabel("Topic to replace", topic), controlLabel("Replacement followee neuron IDs", followees), fixed);
+    replacements.push({ topic, followees });
     rows.append(row);
   };
   addRow();
   following.append(rows, button("Add topic row", addRow), button("Review SetFollowing", run(async () => {
-    if (Array.from(rows.children).some((row) => row.children[0].value === "")) throw new Error("Select an explicit recognised topic for every row.");
-    const values = rows.children.map ? rows.children.map((row) => ({ topic: Number(row.children[0].value), followeeIds: csvIds(row.children[1].value) })) : Array.from(rows.children, (row) => ({ topic: Number(row.children[0].value), followeeIds: csvIds(row.children[1].value) }));
+    if (replacements.some(({ topic }) => topic.value === "")) throw new Error("Select an explicit recognised topic for every row.");
+    const values = replacements.map(({ topic, followees }) => ({ topic: Number(topic.value), followeeIds: csvIds(followees.value) }));
     return context.showReview(await context.pipeline.reviewProposal({ targetId: context.report.neuron_id, managerId: context.managerId(), prepare: prepareStandardSetFollowing(values), operation: "Replace multiple topic followee lists", highRisk: true }));
   })));
 

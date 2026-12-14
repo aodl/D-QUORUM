@@ -160,6 +160,21 @@ const structuredValues = (report, entry) => {
           ? `metadata unavailable: ${sourceFailureText(report, [report.neuron_id]).join("; ")}`
           : "Governance confirmed no known-neuron metadata"),
       set(expected, "valid known-neuron metadata")];
+    case "DENDRITE-KNOWN-003":
+      if (variantName(entry.status) === "Fail" && target && report.committed_topics?.length === 0) {
+        return [["No committed topics are configured"], ["at least one committed topic"]];
+      }
+      return [observed, expected];
+    case "DENDRITE-DEFAULT-001":
+    case "DENDRITE-DEFAULT-002": {
+      if (variantName(entry.status) !== "Fail" || !target) return [observed, expected];
+      const topic = entry.rule_id === "DENDRITE-DEFAULT-002" ? 0 : option(entry.relevant_topic);
+      const ids = report.non_committed_topics?.find(check => check.topic === topic)?.followee_ids;
+      if (!ids) return [observed, expected];
+      const name = topic === 0 ? "Catch-all" : "This topic";
+      const actual = ids.length ? `${name} follows ${ids.join(", ")}` : `${name} has no configured followee`;
+      return [[actual], ["exactly one approved default (Alpha-vote, Omega-vote, or Omega-reject)"]];
+    }
     case "DENDRITE-LOCK-001":
       return [set(observed, target?.dissolving?.length ? (target.dissolving[0] ? "dissolving" : "locked and not dissolving") : "dissolving state unavailable"), set(expected, "locked and not dissolving")];
     case "DENDRITE-LOCK-002":
