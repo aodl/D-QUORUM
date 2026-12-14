@@ -162,3 +162,21 @@ test('actual click ignores a disabled duplicate and activates only its enabled m
  assert.equal(await click({bringToFront:async()=>{},$$:async()=>[button(true),button(false)]},'Continue'),true);assert.deepEqual(actions,['enabled']);
  assert.equal(await click({bringToFront:async()=>{},$$:async()=>[button(true)]},'Continue'),false);
 });
+
+test('browser click reacquires a redrawn action only before input',async()=>{
+ const source=await readFile(new URL('./team-management.mjs',import.meta.url),'utf8');
+ const start=source.indexOf('async function click('),end=source.indexOf('\nasync function waitSignal',start);
+ const click=vm.runInNewContext(`(${source.slice(start,end)})`);
+ const button=action=>({evaluate:async fn=>fn({textContent:'Continue',disabled:false,parentElement:null}),click:action});
+ let lookups=0,dispatches=0;
+ const page={bringToFront:async()=>{},$$:async()=>++lookups===1
+  ?[button(async()=>{throw Error('Node is detached from document');})]
+  :[button(async()=>{dispatches++;})]};
+ assert.equal(await click(page,'Continue'),true);
+ assert.equal(lookups,2);
+ assert.equal(dispatches,1);
+ page.$$=async()=>{lookups++;return [button(async()=>{throw Error('Uncertain browser input outcome');})];};
+ await assert.rejects(click(page,'Continue'),/Uncertain browser input outcome/);
+ assert.equal(lookups,3);
+ assert.equal(dispatches,1);
+});

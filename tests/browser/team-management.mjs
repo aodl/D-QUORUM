@@ -24,7 +24,25 @@ if(!['scoped-signing','team-management','cancellation','wrong-provider','creatio
 const scopeProbeMode=scenario==='scoped-signing';
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function writeEvidence(path,bytes){passkeys.assertEvidence(bytes);await writeFile(path+'.tmp',bytes);await rename(path+'.tmp',path);}
-async function click(page,label){await page.bringToFront();const buttons=await page.$$('button');for(const b of buttons){if((await b.evaluate(el=>el.textContent)).trim()===label&&!await b.evaluate(el=>!!el.disabled)){await b.evaluate(el=>{for(let parent=el.parentElement;parent;parent=parent.parentElement)if(parent.tagName==='DETAILS'&&!parent.open)parent.querySelector('summary')?.click();});await b.click();return true;}}return false;}
+async function click(page,label){
+ await page.bringToFront();
+ for(let attempt=0;attempt<5;attempt++){
+  let detached=false;
+  for(const button of await page.$$('button')){
+   if((await button.evaluate(el=>el.textContent)).trim()!==label||await button.evaluate(el=>!!el.disabled))continue;
+   await button.evaluate(el=>{for(let parent=el.parentElement;parent;parent=parent.parentElement)if(parent.tagName==='DETAILS'&&!parent.open)parent.querySelector('summary')?.click();});
+   try{await button.click();return true;}
+   catch(error){
+    // The handle became stale before mouse input. Re-observe the action after the redraw.
+    if(error.message!=='Node is detached from document')throw error;
+    detached=true;
+    break;
+   }
+  }
+  if(!detached)return false;
+ }
+ throw Error(`Browser action kept moving before input: ${label}`);
+}
 async function waitSignal(name){for(let n=0;n<1200;n++){try{return JSON.parse(await readFile(`${directory}/${name}.json`,'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;}await pause(500);}throw Error(`coordinator timeout: ${name}`);}
 async function guard(page){page.on('response',response=>{if(response.status()<400)return;const url=new URL(response.url());if(url.hostname==='id.ai.localhost')console.error(JSON.stringify({phase:'II public HTTP failure',status:response.status(),origin:url.origin,path:url.pathname}));});page.on('dialog',async d=>{console.error('local UI dialog: '+d.type());await d.dismiss();});await page.setRequestInterception(true);page.on('request',r=>{const u=new URL(r.url());if(!['localhost','127.0.0.1'].includes(u.hostname)&&!u.hostname.endsWith('.localhost')&&!['data:','blob:'].includes(u.protocol)){denied.push(u.origin);r.abort();}else {if(u.pathname.includes('/canister/rrkah-fqaaa-aaaaa-aaaaq-cai/'))events.push({method:r.method(),path:u.pathname});const hold=preflightHolds.get(page);if(hold&&u.pathname.includes(`/canister/${new URL(origin).hostname.split('.')[0]}/call`)){preflightHolds.delete(page);hold(r);}else r.continue();}});}
 async function routeToTarget(page){await page.evaluate(()=>{location.hash='';});await page.evaluate(()=>{location.hash='#/neuron/100';});await page.waitForSelector('.control-panel',{timeout:90000});}
