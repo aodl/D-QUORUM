@@ -1,3 +1,4 @@
+import {isPreInputRedraw} from "./click-errors.mjs";
 import {advanceCreationBrowserClocks,installCreationPageClock} from './creation-virtual-clock.mjs';
 // Real compiled UI only. Public receipts/IDs cross the coordinator boundary;
 // Only synthetic native passkeys live in private fixture memory; application
@@ -31,17 +32,17 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
      if(disclose)for(let parent=button.parentElement;parent;parent=parent.parentElement){
       if(parent.tagName==='DETAILS'&&!parent.open)parent.querySelector('summary')?.click();
      }
-     if(button.isConnected&&button.checkVisibility())return button;
+     if(button.isConnected&&button.checkVisibility({contentVisibilityAuto:true}))return button;
     }
     return false;
-   },{timeout:180000},label,!v3);
+   },{timeout:180000},label,!v3&&!guided);
    try{
     await selected.asElement().click();
     return;
    }catch(error){
     // Puppeteer raises this before sending mouse input. A fresh rendering must
     // be selected; an action with an uncertain effect must never be clicked twice.
-    if(error.message!=='Node is detached from document')throw error;
+    if(!isPreInputRedraw(error))throw error;
    }finally{await selected.dispose();}
   }
   throw Error(`Creation action kept moving before input: ${label}`);
@@ -105,9 +106,10 @@ export async function creationJourney({scenario,browser,authenticate,click,pause
   const actions=[];
   const prompts=['Sign in with Internet Identity'];
   async function visible(label,keyboard=false){
-   const selector=await page.waitForFunction(label=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label&&b.getClientRects().length&&!b.disabled),{timeout:90000},label);
-   const button=selector.asElement();
-   if(keyboard){await button.focus();await page.keyboard.press('Enter');}else await button.click();
+   if(keyboard){
+    const selector=await page.waitForFunction(label=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label&&b.checkVisibility({contentVisibilityAuto:true})&&!b.disabled),{timeout:90000},label);
+    await selector.asElement().focus();await page.keyboard.press('Enter');await selector.dispose();
+   }else await press(label);
    actions.push(label);
   }
   async function authenticateFor(label){await reauthenticate(label);prompts.push(label);}

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFile} from 'node:fs/promises';
+import {isPreInputRedraw} from './click-errors.mjs';
 import {advanceCreationBrowserClocks,installCreationClockBeforeResume,installCreationPageClock} from './creation-virtual-clock.mjs';
 
 test('actual browser click opens the creation disclosure before activating its consent control',async()=>{
@@ -11,7 +12,7 @@ test('actual browser click opens the creation disclosure before activating its c
  const parent={tagName:'DETAILS',open:false,querySelector:()=>({click:()=>parent.open=true})};
  const element={textContent:'Consent to funding capability',parentElement:parent};
  const button={evaluate:async fn=>fn(element),click:async()=>{assert.equal(parent.open,true);clicked++;}};
- const click=vm.runInNewContext(`(${source.slice(start,end)})`);
+ const click=vm.runInNewContext(`(${source.slice(start,end)})`,{isPreInputRedraw});
  assert.equal(await click({bringToFront:async()=>{},$$:async()=>[button]},element.textContent),true);assert.equal(clicked,1);
 });
 
@@ -158,7 +159,7 @@ test('actual renewal selects the remembered identity when visible Continue is di
 test('actual click ignores a disabled duplicate and activates only its enabled matching control',async()=>{
  const source=await readFile(new URL('./team-management.mjs',import.meta.url),'utf8');const start=source.indexOf('async function click('),end=source.indexOf('\nasync function waitSignal',start);
  const actions=[];const button=disabled=>({evaluate:async fn=>fn({textContent:'Continue',disabled,parentElement:null}),click:async()=>{assert.equal(disabled,false);actions.push('enabled');}});
- const click=vm.runInNewContext(`(${source.slice(start,end)})`);
+ const click=vm.runInNewContext(`(${source.slice(start,end)})`,{isPreInputRedraw});
  assert.equal(await click({bringToFront:async()=>{},$$:async()=>[button(true),button(false)]},'Continue'),true);assert.deepEqual(actions,['enabled']);
  assert.equal(await click({bringToFront:async()=>{},$$:async()=>[button(true)]},'Continue'),false);
 });
@@ -166,11 +167,11 @@ test('actual click ignores a disabled duplicate and activates only its enabled m
 test('browser click reacquires a redrawn action only before input',async()=>{
  const source=await readFile(new URL('./team-management.mjs',import.meta.url),'utf8');
  const start=source.indexOf('async function click('),end=source.indexOf('\nasync function waitSignal',start);
- const click=vm.runInNewContext(`(${source.slice(start,end)})`);
+ const click=vm.runInNewContext(`(${source.slice(start,end)})`,{isPreInputRedraw});
  const button=action=>({evaluate:async fn=>fn({textContent:'Continue',disabled:false,parentElement:null}),click:action});
  let lookups=0,dispatches=0;
  const page={bringToFront:async()=>{},$$:async()=>++lookups===1
-  ?[button(async()=>{throw Error('Node is detached from document');})]
+  ?[button(async()=>{throw Object.assign(Error('Node is detached from document'),{stack:'at CdpElementHandle.assertConnectedElement'});})]
   :[button(async()=>{dispatches++;})]};
  assert.equal(await click(page,'Continue'),true);
  assert.equal(lookups,2);
@@ -179,4 +180,6 @@ test('browser click reacquires a redrawn action only before input',async()=>{
  await assert.rejects(click(page,'Continue'),/Uncertain browser input outcome/);
  assert.equal(lookups,3);
  assert.equal(dispatches,1);
+ assert.equal(isPreInputRedraw({message:'Node is either not clickable or not an Element',stack:'at CdpElementHandle.clickablePoint'}),true);
+ assert.equal(isPreInputRedraw({message:'Node is detached from document',stack:'at async webSocketSend'}),false);
 });

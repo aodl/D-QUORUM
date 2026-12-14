@@ -1,3 +1,4 @@
+import {isPreInputRedraw} from "./click-errors.mjs";
 import {installCreationClockBeforeResume,creationClockOffsetMs} from './creation-virtual-clock.mjs';
 import {SyntheticPasskeys} from './synthetic-passkeys.mjs';
 import {containBrowserNetwork} from "./local-network-guard.mjs";
@@ -34,7 +35,7 @@ async function click(page,label){
    try{await button.click();return true;}
    catch(error){
     // The handle became stale before mouse input. Re-observe the action after the redraw.
-    if(error.message!=='Node is detached from document')throw error;
+    if(!isPreInputRedraw(error))throw error;
     detached=true;
     break;
    }
