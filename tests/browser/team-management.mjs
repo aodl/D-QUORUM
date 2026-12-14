@@ -33,7 +33,7 @@ async function openManagement(page){
  if(await page.$('.report-management:not([open]) > summary'))await summary.click();
 }
 async function reportHierarchy(page,signedIn){
- await page.waitForSelector('.report-header h1',{visible:true,timeout:90000});
+ await page.waitForSelector('.report-header .header-metrics',{visible:true,timeout:90000});
  for(const width of [1280,320]){
   await page.setViewport({width,height:900});
   const valid=await page.evaluate(signedIn=>{
