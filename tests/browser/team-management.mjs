@@ -269,8 +269,22 @@ async function reauthenticatePage(page,participant,label,{profile,probe=false,ex
  const ticket=await passkeys.begin(page,participant.label,profile??'Governance');let popup,finished=false;
  const opened=p=>{popup=p;};page.on('popup',opened);
  try{
-  await page.waitForFunction(label=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()===label&&!b.disabled),{timeout:waitForAction?30000:180000},label);
-  if(!await click(page,label))throw Error('Authentication action missing: '+label);
+  await page.bringToFront();
+  for(let attempt=0;attempt<5;attempt++){
+   const selected=await page.waitForFunction(label=>{
+    const button=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label&&!b.disabled);
+    if(!button)return false;
+    for(let parent=button.parentElement;parent;parent=parent.parentElement){
+     if(parent.tagName==='DETAILS'&&!parent.open)parent.querySelector('summary')?.click();
+    }
+    return button.isConnected&&button.checkVisibility({contentVisibilityAuto:true})?button:false;
+   },{timeout:waitForAction?30000:180000},label);
+   try{await selected.asElement().click();break;}
+   catch(error){
+    // A redraw before mouse input can be retried. Never repeat an uncertain click.
+    if(attempt===4||!isPreInputRedraw(error))throw error;
+   }finally{await selected.dispose();}
+  }
   for(let i=0;i<180;i++){
    const state=await page.evaluate(({profile,probe,waitForAction})=>{
     if(probe){const r=globalThis.authLifecycleResult;return {principal:r?.principal,ready:r&&!r.busy&&!r.error,error:r?.error};}
