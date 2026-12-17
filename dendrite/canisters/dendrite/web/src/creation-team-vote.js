@@ -10,19 +10,19 @@ import {creationPlanDigest} from './creation-plan.js';
 import {buildDirectManagerOperation} from './transaction.js';
 import {CYCLES_LEDGER_CANISTER_ID,NNS_GOVERNANCE_CANISTER_ID} from './auth.js';
 const eq=(a,b)=>bytesHex(a??[])===bytesHex(b??[]);
-const list=id=>({neuron_ids:[id],include_neurons_readable_by_caller:false,include_empty_neurons_readable_by_caller:[false],include_public_neurons_in_full_neurons:[true],page_number:[0n],page_size:[1n],neuron_subaccounts:[]});
+const list=(ids)=>({neuron_ids:ids,include_neurons_readable_by_caller:false,include_empty_neurons_readable_by_caller:[false],include_public_neurons_in_full_neurons:[true],page_number:[0n],page_size:[BigInt(ids.length)],neuron_subaccounts:[]});
 // This object has no provisioning actor, owner credential, bootstrap mutation,
 // transfer, proposal-creation or ordinary-management preflight override.
 export function createCreationTeamVote({bindings,getSession,getNnsActor,readSystem,currentManifest,getGeneration,ensureActive}){
- let imported,prepared;
+ let imported,review,prepared;
  function session(){ensureActive();const s=getSession();if(!s)throw Error('Sign in with your own Internet Identity.');s.validate();return s;}
- async function evidence(manager){
+ async function evidence(){
   const s=session(),generation=getGeneration();
   const check=()=>{session();if(generation!==getGeneration()||s.principal.toText()!==getSession().principal.toText())throw Error('Creation vote cancelled by route or identity change.');};
   const actor=await getNnsActor();check();
   if(!imported)throw Error('Import a proposal receipt first.');
   const {receipt:r,plan:p}=imported;
-  if(!p.managers.includes(manager)||!r.canister_id||!r.neuron_id||!r.creation_witness||!r.bootstrap_witness)throw Error('Exact creation and proposal provenance is required.');
+  if(!r.canister_id||!r.neuron_id||!r.creation_witness||!r.bootstrap_witness)throw Error('Exact creation and proposal provenance is required.');
   creationArtifact(bytesHex(p.bootstrap_sha256),currentManifest);
   if(r.bootstrap_upgrade&&r.bootstrap_upgrade.state!=="Confirmed")throw Error("Original module migration is unresolved.");
   const activeHash=r.bootstrap_upgrade?hexBytes(creationArtifact(r.bootstrap_upgrade.to_sha256,currentManifest).sha256):p.bootstrap_sha256;
@@ -36,22 +36,68 @@ export function createCreationTeamVote({bindings,getSession,getNnsActor,readSyst
   if(!intent)throw Error('Original proposal request is unavailable.');
   const system=await readSystem(c);
   if(!eq(system.moduleHash,activeHash)||system.controllers.map(x=>x.toText()).join(',')!==p.owner.toText())throw Error('Fresh approved bootstrap module/controller evidence changed.');
-  const n=(await actor.list_neurons(list(BigInt(r.neuron_id)))).full_neurons?.[0],m=(await actor.list_neurons(list(manager))).full_neurons?.[0];
+  const n=(await actor.list_neurons(list([BigInt(r.neuron_id)]))).full_neurons?.[0];
   if(n?.id[0]?.id!==BigInt(r.neuron_id)||n.controller?.[0]?.toText()!==r.canister_id||!eq(n.account,stakingSubaccount(c,p.nonce))||n.hot_keys.length||n.visibility[0]!==2)throw Error('Fresh target identity or authority changed.');
   for(const f of p.following){const actual=n.followees.find(([t])=>t===f.topic)?.[1]?.followees.map(x=>x.id)??[];if(actual.join(',')!==f.followees.join(','))throw Error('Fresh target following differs from the reviewed managers/delegates.');}
-  if(!m||!(m.controller?.[0]?.toText()===s.principal.toText()||m.hot_keys.some(x=>x.toText()===s.principal.toText())))throw Error('This II identity does not control the selected manager.');
   const id=reservation.proposal_id[0],proposal=(await actor.get_proposal_info(id))[0],original=IDL.decode([creationArgumentTypes.nns],new Uint8Array(intent.argument.match(/../g).map(x=>parseInt(x,16))))[0];
   const payload=creationProposalBeforeTitleRewrite(proposal?.proposal?.[0],original.command?.[0]?.MakeProposal,intent.kind,r.neuron_id),reconstructed=buildDirectManagerOperation(reservation.proposer,{MakeProposal:payload});
-  if(proposal?.id?.[0]?.id!==id||proposal.status!==1||proposal.proposer?.[0]?.id!==reservation.proposer||sha256Hex(IDL.encode([creationArgumentTypes.nns],[reconstructed]))!==intent.argument_digest)throw Error('Open proposal is not the exact certified reservation.');
+  if(proposal?.id?.[0]?.id!==id||proposal.proposer?.[0]?.id!==reservation.proposer||sha256Hex(IDL.encode([creationArgumentTypes.nns],[reconstructed]))!==intent.argument_digest)throw Error('Governance did not return the exact certified proposal.');
   const action=proposal.proposal[0].action[0],target=action.RegisterKnownNeuron?.id?.[0]?.id??action.ManageNeuron?.neuron_id_or_subaccount?.[0]?.NeuronId?.id;
   if(target!==BigInt(r.neuron_id)||!(intent.kind==='Registration'?!!action.RegisterKnownNeuron:Object.keys(action.ManageNeuron?.command?.[0]??{}).join(',')==='RefreshVotingPower'))throw Error('Only exact creation registration or benign rehearsal votes are supported.');
-  check();return {actor,check,id,manager,principal:s.principal.toText(),target:r.neuron_id,name:p.metadata[0]?.name,kind:intent.kind,request:buildDirectManagerOperation(manager,{RegisterVote:{proposal:[{id}],vote:1}})};
+  const ids=[...new Set([...p.managers,reservation.proposer])];
+  const {full_neurons:neurons}=await actor.list_neurons(list(ids));
+  const byId=new Map(neurons.map(neuron=>[neuron.id?.[0]?.id,neuron]));
+  if(byId.size!==neurons.length||[...byId.keys()].some(id=>!ids.includes(id)))throw Error('Invalid manager evidence.');
+  // Governance returns the actual proposal ballots visible to this authenticated caller.
+  // A ballot is separate from current authority and from inclusion in the creation plan.
+  const ballots=new Map(proposal.ballots);
+  const principal=s.principal.toText(),choices=[];
+  for(const manager of p.managers){
+   const neuron=byId.get(manager);
+   if(!neuron||!(neuron.controller?.[0]?.toText()===principal||neuron.hot_keys.some(key=>key.toText()===principal)))continue;
+   const ballot=ballots.get(manager);
+   const status=!ballot?"No ballot for this proposal":ballot.vote!==0?"Already voted":proposal.status!==1?"Voting closed":"Can vote";
+   choices.push({manager,name:neuron.known_neuron_data?.[0]?.name,status});
+  }
+  check();
+  const display={id,principal,target:r.neuron_id,name:p.metadata[0]?.name,kind:intent.kind,
+   proposer:reservation.proposer,proposerName:byId.get(reservation.proposer)?.known_neuron_data?.[0]?.name,
+   status:proposal.status,tally:proposal.latest_tally?.[0],choices};
+  return {actor,check,display};
+ }
+ function exactVote(display,manager){
+  if(display.status!==1)throw Error('Voting is closed for this proposal.');
+  if(!display.choices.some(choice=>choice.manager===manager&&choice.status==="Can vote")){
+   throw Error('This manager has no uncast ballot that your Internet Identity can sign.');
+  }
+  return {...display,manager,request:buildDirectManagerOperation(manager,{RegisterVote:{proposal:[{id:display.id}],vote:1}})};
  }
  return {
-  get imported(){return imported;},get prepared(){return prepared;},
-  import(json){session();imported=importCreationReceipt(json,bindings);prepared=undefined;},
-  async prepare(manager){prepared=undefined;prepared=await evidence(BigInt(manager));return prepared;},
-  async submit({confirmed=false}={}){if(!confirmed||!prepared)throw Error('Explicitly review the exact manager Yes vote.');const previous=prepared;prepared=undefined;const fresh=await evidence(previous.manager);if(fresh.id!==previous.id||fresh.principal!==previous.principal)throw Error('Reviewed vote changed.');fresh.check();const response=await fresh.actor.manage_neuron(fresh.request);fresh.check();if(!response.command?.[0]?.RegisterVote)throw Error('Vote outcome is unknown or refused; inspect the original proposal before another vote.');return fresh.id;},
-  clear(){imported=undefined;prepared=undefined;},
+  get review(){return review;},get prepared(){return prepared;},
+  async import(json){
+   session();imported=undefined;review=undefined;prepared=undefined;
+   imported=importCreationReceipt(json,bindings);
+   review=(await evidence()).display;
+  },
+  async prepare(manager){
+   prepared=undefined;
+   review=(await evidence()).display;
+   prepared=exactVote(review,BigInt(manager));
+   return prepared;
+  },
+  async submit({confirmed=false}={}){
+   if(!confirmed||!prepared)throw Error('Explicitly review the exact manager Yes vote.');
+   const previous=prepared;prepared=undefined;
+   const fresh=await evidence();review=fresh.display;
+   const vote=exactVote(review,previous.manager);
+   if(vote.id!==previous.id||vote.principal!==previous.principal)throw Error('Reviewed vote changed.');
+   fresh.check();
+   const response=await fresh.actor.manage_neuron(vote.request);
+   fresh.check();
+   if(!response.command?.[0]?.RegisterVote)throw Error('Vote outcome is unknown or refused; inspect the original proposal before another vote.');
+   review={...review,choices:review.choices.map(choice=>choice.manager===vote.manager?{...choice,status:"Already voted"}:choice)};
+   return vote.id;
+  },
+  clear(){imported=undefined;review=undefined;prepared=undefined;},
  };
 }

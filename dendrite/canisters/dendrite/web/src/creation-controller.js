@@ -1,3 +1,4 @@
+import {GLOBAL_PROPOSAL_MINIMUM_DELAY,proposalEligibility} from "./proposal-eligibility.js";
 import {provesHistoricalGovernanceRefusal} from "./creation-protocol-compatibility.js";
 import {dispatchSpender,dispatchReservation,validateDispatchReservation,financialAttemptKinds,financialRefusal,reservationRefusal} from "./creation-financial-attempt.js";
 import {createCreationTeamVote} from "./creation-team-vote.js";
@@ -11,7 +12,7 @@ import {createBrowserProvisioningSession,ICP_LEDGER_CANISTER_ID,CMC_CANISTER_ID,
 import {createProvisioningActors,createProvisioningReader,creationArgumentTypes,creationRegistrationMetadata,verifyCreationRegistrationMetadata,encodeBootstrapPlan,encodeCreationRegistrationProposal,createCanisterWithWitness,bootstrapStatusWithWitness,verifyCreationWitness,readCreationLedgerBlock,verifyOriginalCreationBurn,readCreationStakeBalance,readCreationControllerIcpBalance,creationProposalWithWitness,creationFinancialWithWitness,creationRequestBinding,readCreationRequestWitness} from "./creation-protocol.js";
 import {listNeuronsRequest,validateListNeuronsBatch} from "./preliminary-evidence.js";
 import {conversionCost} from "./creation-cost.js";
-import {createCreationPlan,verifySealedControllerChanges,creationVotingMinimum,validateCreationSetup,createCreationRevision,parseCreationPlan,planJson,creationPreflight,creationPlanDigest} from "./creation-plan.js";
+import {createCreationPlan,verifySealedControllerChanges,validateCreationSetup,createCreationRevision,parseCreationPlan,planJson,creationPreflight,creationPlanDigest} from "./creation-plan.js";
 import {newCreationReceipt,importCreationReceipt,exportCreationReceipt,addCreationIntent,settleCreationIntent,checkpointCreation,receiptContentDigest,validateCreationReceipt,applyCreationRevision} from "./creation-receipt.js";
 import {bytesHex,hexBytes,sha256Hex,fundingSubaccount,stakingSubaccount,legacyAccount,principalSubaccount} from "./creation-accounts.js";
 import {createCertifiedCanisterStateReader} from "./certified-canister-state.js";
@@ -73,8 +74,14 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
     try{return await operation(check);}finally{try{await persist();}finally{busy=false;notify();}}}
   const recoverableHeadless=forPlan=>transport.recoverableHeadless===true&&variant(forPlan.profile)==="RecoverableTest";
   async function preflight(forPlan=plan){const session=identity();const result=await creationPreflight(forPlan,{actor:await getNnsActor(),targetId:receipt?.neuron_id?BigInt(receipt.neuron_id):undefined});session.validate();return result;}
-  function registrationEligible(n,economics){const dissolve=n.dissolve_state?.[0],remaining=dissolve?.DissolveDelaySeconds??(dissolve?.WhenDissolvedTimestampSeconds===undefined?undefined:dissolve.WhenDissolvedTimestampSeconds-nanos()/1_000_000_000n);
-    return typeof remaining==="bigint"&&remaining>=creationVotingMinimum(economics)&&n.deciding_voting_power?.[0]>0n;}
+  async function reviewProposer(actor,id,fee,management){
+    const result=await actor.list_neurons(listRequest(id));
+    const neuron=result.full_neurons?.find(n=>n.id?.[0]?.id===id);
+    const info=result.neuron_infos?.find(([key])=>key===id)?.[1];
+    const reviewed=proposalEligibility(neuron,info,plan.owner.toText(),fee,{management});
+    if(reviewed.reason)throw Error(reviewed.reason);
+    return {neuron,stake:reviewed.mintedStake};
+  }
   const publicReader=()=>reader??=(transport.provisioningReader?.()??createProvisioningReader(bindings));
   async function quote({publicOnly=false}={}){
     const a=publicOnly?await publicReader():actorFor("FundProvisioning");
@@ -235,8 +242,8 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
   }
   return {
     teamVote:{
-      get imported(){return teamVote.imported;},get prepared(){return teamVote.prepared;},
-      async import(json){return run(async check=>{teamVote.import(json);check();});},
+      get review(){return teamVote.review;},get prepared(){return teamVote.prepared;},
+      async import(json){return run(async check=>{await teamVote.import(json);check();});},
       async prepare(manager){return run(async check=>{const result=await teamVote.prepare(manager);check();return result;});},
       async submit(options){return run(async check=>{const result=await teamVote.submit(options);check();return result;});},
     },
@@ -423,8 +430,7 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
       if(!["ReturnIcp","DisburseStake"].includes(request.intent.kind)&&!(receipt.version===3&&request.intent.kind==="ConvertCycles"&&recoverableHeadless(plan)))await preflight();check();if(request.intent.kind==="DisburseStake"){await state();await target();}if(request.intent.kind==="Uninstall")await readiness({quiescent:true,intentId:request.intent.id});if(request.intent.kind==="ClearControllers")await readiness({codeRemoved:true,intentId:request.intent.id});
       if(["Registration","Rehearsal"].includes(request.intent.kind)){const actor=await getNnsActor(),economics=await actor.get_network_economics_parameters(),fee=request.intent.kind==="Registration"?economics.reject_cost_e8s:economics.neuron_management_fee_per_proposal_e8s;
         if(fee!==request.nnsReview.reviewedFeeE8s)throw Error("Proposal fee changed; no submission occurred. Cancel the unsent request and review again.");
-        const m=(await actor.list_neurons(listRequest(request.nnsReview.proposerManagerNeuronId))).full_neurons?.[0];
-        if(!m||!(m.controller?.[0]?.toText()===plan.owner.toText()||m.hot_keys?.some(p=>p.toText()===plan.owner.toText()))||m.cached_neuron_stake_e8s-m.neuron_fees_e8s<fee||(request.intent.kind==="Registration"&&!registrationEligible(m,economics)))throw Error("Proposer authority or available stake changed before submission.");await state();await target();}
+        await reviewProposer(actor,request.nnsReview.proposerManagerNeuronId,fee,request.intent.kind==="Rehearsal");await state();await target();}
       check();if(request.intent.kind==="PayConversion"||receipt.version!==3&&request.intent.kind==="ConvertCycles"){
         const current=await quote();
         if(guided&&request.intent.kind==="PayConversion"){
@@ -496,11 +502,8 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
       if(kind==="Registration"&&(variant(plan.profile)!=="ProductionCandidate"||!plan.metadata.length||variant(s.phase)!=="AwaitingRegistration"))throw Error("Registration requires a configured production candidate and reviewed metadata.");
       if(kind==="Rehearsal"&&(!plan.managers.includes(manager)||(variant(plan.profile)==="ProductionCandidate"&&variant(s.phase)!=="Rehearsing")))throw Error("Begin the registered candidate's rehearsal checkpoint and select an existing target manager.");
       if(kind==="Rehearsal")verifyTargetFollowing(t);
-      const full=(await actor.list_neurons(listRequest(manager))).full_neurons?.[0],owner=plan.owner.toText();
-      if(full?.id?.[0]?.id!==manager||!(full.controller?.[0]?.toText()===owner||full.hot_keys?.some(p=>p.toText()===owner)))throw Error("This II principal has no observed proposer controller/hotkey authority.");
-      const economics=await actor.get_network_economics_parameters(),fee=kind==="Registration"?economics.reject_cost_e8s:economics.neuron_management_fee_per_proposal_e8s;
-      const stake=full.cached_neuron_stake_e8s-full.neuron_fees_e8s;if(stake<fee||stake===0n)throw Error("Proposer cannot cover the current proposal fee.");
-      if(kind==="Registration"&&!registrationEligible(full,economics))throw Error("Registration proposer lacks current public voting eligibility.");
+      const owner=plan.owner.toText(),economics=await actor.get_network_economics_parameters(),fee=kind==="Registration"?economics.reject_cost_e8s:economics.neuron_management_fee_per_proposal_e8s;
+      const {neuron:full,stake}=await reviewProposer(actor,manager,fee,kind==="Rehearsal");
       check();const operationId=bytesHex(crypto.getRandomValues(new Uint8Array(32))),marker=`Dendrite creation ${bytesHex(plan.creation_id)} operation ${operationId}`;
       let request;if(kind==="Rehearsal")request=buildManageNeuronProposal(manager,BigInt(receipt.neuron_id),{RefreshVotingPower:{}},marker);
       else {const metadata=plan.metadata[0];request=buildDirectManagerOperation(manager,{MakeProposal:{title:[`Register ${metadata.name}`],url:"",summary:`${marker}. T=${receipt.neuron_id}; controller C=${receipt.canister_id}; creator P=${owner} retains replaceable bootstrap code and sole recoverable canister control. Registration is not proof of immutability, Standard compliance, or independent human consent.\n${metadata.description}`,
@@ -529,7 +532,7 @@ export function createCreationController({bindings,getSession,getNnsActor,getSer
     });},
     async exportRegistration(){return run(async check=>{identity();if(variant(plan.profile)!=="ProductionCandidate"||!plan.metadata.length)throw Error("Reviewed production metadata is required for registration assistance.");await preflight();await state();await target();const m=plan.metadata[0],economics=await(await getNnsActor()).get_network_economics_parameters();check();
       const payload={title:[`Register ${m.name}`],url:"",summary:`T=${receipt.neuron_id}; controller C=${receipt.canister_id}; creator P=${plan.owner} still has sole recoverable canister control and can replace the bootstrap. This candidate is provisional; registration is not proof of immutability, full Standard compliance or independent human consent.\n${m.description}`,action:[{RegisterKnownNeuron:{id:[{id:BigInt(receipt.neuron_id)}],known_neuron_data:[creationRegistrationMetadata(plan)]}}]};
-      const argument=encodeCreationRegistrationProposal(payload);return JSON.stringify({version:1,network:variant(plan.network),governance:NNS_GOVERNANCE_CANISTER_ID,target:receipt.neuron_id,controller:receipt.canister_id,plan_digest:receipt.plan_digest,proposal:payload,proposal_candid_hex:bytesHex(argument),proposal_candid_sha256:sha256Hex(argument),current_reject_cost_e8s:String(economics.reject_cost_e8s),encoding:"Exact pinned MakeProposal payload Candid, excluding proposer selection. JSON retains optional/variant wrappers; nat64 values are decimal strings. An external authorised proposer must independently review current eligibility/fees. Export submits no request."},(_,v)=>typeof v==="bigint"?String(v):v,2);});},
+      const argument=encodeCreationRegistrationProposal(payload);return JSON.stringify({version:1,network:variant(plan.network),governance:NNS_GOVERNANCE_CANISTER_ID,target:receipt.neuron_id,controller:receipt.canister_id,plan_digest:receipt.plan_digest,proposal:payload,proposal_candid_hex:bytesHex(argument),proposal_candid_sha256:sha256Hex(argument),current_reject_cost_e8s:String(economics.reject_cost_e8s),minimum_remaining_dissolve_delay_seconds:String(GLOBAL_PROPOSAL_MINIMUM_DELAY),encoding:"Exact pinned MakeProposal payload Candid, excluding proposer selection. JSON retains optional/variant wrappers; nat64 values are decimal strings. An external authorised proposer must independently review current eligibility/fees. Export submits no request."},(_,v)=>typeof v==="bigint"?String(v):v,2);});},
     async prepareCreationVote(managerId,proposalId){return run(async check=>{guard();await preflight();await state();await target();const manager=BigInt(managerId),proposal=BigInt(proposalId),actor=await getNnsActor();
       if(!plan.managers.includes(manager))throw Error("Select an existing reviewed manager.");const info=(await actor.get_proposal_info(proposal))[0],action=info?.proposal?.[0]?.action?.[0];
       const targetId=action?.RegisterKnownNeuron?.id?.[0]?.id??action?.ManageNeuron?.neuron_id_or_subaccount?.[0]?.NeuronId?.id;

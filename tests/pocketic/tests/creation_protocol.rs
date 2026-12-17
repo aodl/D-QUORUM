@@ -368,6 +368,102 @@ fn propose_refresh(
 }
 
 #[test]
+#[ignore = "creation_protocol verifies submission and ballot boundaries on pinned Governance"]
+fn real_global_proposal_delay_and_management_ballots_have_distinct_thresholds() {
+    use quorum_ic_clients::{GOVERNANCE, governance as g};
+    const VOTE_MINIMUM: u64 = 1_209_600;
+    const PROPOSE_MINIMUM: u64 = 15_778_800;
+    let pic = real_pic();
+    let at = now(&pic);
+    let owner = user(51);
+    let proposals = [
+        (11, VOTE_MINIMUM, false),
+        (12, 8_000_000, false),
+        (13, PROPOSE_MINIMUM - 1, false),
+        (14, PROPOSE_MINIMUM, true),
+        (15, PROPOSE_MINIMUM + 1, true),
+        (16, PROPOSE_MINIMUM + 3_600, true),
+        (17, PROPOSE_MINIMUM - 1, false),
+    ];
+    let mut neurons = Vec::new();
+    for (id, seconds, _) in proposals {
+        let mut neuron = seed(id, owner, at);
+        if id >= 16 {
+            neuron.dissolve_state = Some(g::DissolveState::WhenDissolvedTimestampSeconds(
+                at + seconds,
+            ));
+            neuron.aging_since_timestamp_seconds = u64::MAX;
+        } else {
+            neuron.dissolve_state = Some(g::DissolveState::DissolveDelaySeconds(seconds));
+        }
+        neurons.push(neuron);
+        neurons.push(seed(id + 100, owner, at));
+    }
+    let mut low = seed(20, owner, at);
+    low.dissolve_state = Some(g::DissolveState::DissolveDelaySeconds(1));
+    neurons.push(low);
+    let mut target = seed(21, user(52), at);
+    target.followees = vec![fs(1, &[11, 14, 20])];
+    neurons.push(target);
+
+    install_real_with_voting(
+        &pic,
+        neurons,
+        vec![],
+        artifact("governance-canister"),
+        artifact("ledger-canister"),
+        Some(g::VotingPowerEconomics {
+            start_reducing_voting_power_after_seconds: Some(PROPOSE_MINIMUM),
+            clear_following_after_seconds: Some(2_629_800),
+            neuron_minimum_dissolve_delay_to_vote_seconds: Some(VOTE_MINIMUM),
+        }),
+    );
+    let mut global = None;
+    for (id, _, allowed) in proposals {
+        let result: g::ManageResponse = update(
+            &pic,
+            GOVERNANCE,
+            owner,
+            "manage_neuron",
+            RegistrationRequest {
+                neuron_id_or_subaccount: Some(g::Id::NeuronId(g::NeuronId { id })),
+                command: Some(RegistrationCommand::MakeProposal(RegistrationProposal {
+                    title: Some("Verify registration submission threshold".into()),
+                    summary: "PocketIC registration eligibility boundary".into(),
+                    url: String::new(),
+                    action: Some(RegistrationAction::RegisterKnownNeuron(Registration {
+                        id: Some(g::NeuronId { id: id + 100 }),
+                        known_neuron_data: Some(RegistrationMetadata {
+                            name: format!("Proposal boundary {id}"),
+                            description: None,
+                            links: None,
+                            committed_topics: None,
+                        }),
+                    })),
+                })),
+            },
+        );
+        match (allowed, result.command) {
+            (true, Some(g::ResponseCommand::MakeProposal(proposal))) => {
+                global.get_or_insert(proposal.proposal_id.unwrap().id);
+            }
+            (false, Some(g::ResponseCommand::Error(error))) => {
+                assert!(
+                    error.error_message.contains("dissolve delay is too short"),
+                    "{id}: {error:?}"
+                );
+            }
+            (_, other) => panic!("unexpected registration outcome for {id}: {other:?}"),
+        }
+    }
+    // The same 14-day neuron refused as a proposer can cast a normal NNS ballot.
+    vote_yes(&pic, owner, 11, global.expect("accepted global proposal"));
+    // Even a one-second manager can propose a permitted action and vote as a manager.
+    let management = propose_refresh(&pic, owner, 20, 21);
+    vote_yes(&pic, owner, 11, management);
+}
+
+#[test]
 #[ignore = "creation_protocol real registration-first production candidate and teardown"]
 fn real_production_creation_registration_rehearsal_teardown_and_post_final_management() {
     production_creation(CreationCase::Production);

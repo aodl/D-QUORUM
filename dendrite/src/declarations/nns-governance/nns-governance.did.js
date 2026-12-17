@@ -248,6 +248,7 @@ export const idlFactory = ({ IDL }) => {
     'not_for_profit' : IDL.Bool,
     'deciding_voting_power' : IDL.Opt(IDL.Nat64),
     'cached_neuron_stake_e8s' : IDL.Nat64,
+    'aging_since_timestamp_seconds' : IDL.Opt(IDL.Nat64),
     'hot_keys' : IDL.Vec(IDL.Principal),
     'account' : IDL.Vec(IDL.Nat8),
     'dissolve_state' : IDL.Opt(DissolveState),

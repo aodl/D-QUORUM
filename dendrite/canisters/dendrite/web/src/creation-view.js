@@ -1,3 +1,4 @@
+import {proposalEligibility} from "./proposal-eligibility.js";
 import {acknowledgedDefaultIcp,defaultIcpDisclosure} from "./creation-default-icp.js";
 import {element} from "./dom.js";
 import {exactValue,renderExactNnsReview} from "./control-panel.js";
@@ -43,19 +44,52 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
     const limited=field(" Recovery only: I am the original creator and still solely control the verified canister. I need to recover funds from its already claimed public neuron to the original fixed account. This route cannot provision, change the plan or finalise. My normal controller authority remains.","creation-recovery-only",false,"checkbox");
     file.addEventListener("change",act(async()=>{if(!file.files?.length)return;if(file.files[0].size>524288)throw Error("Receipt exceeds its size bound.");const json=await file.files[0].text();if(limited.input.checked)await c.import(json,{recoveryOnly:true,confirmed:true});else await c.import(json);}));
     box.append(element("p","Use a recovery file from this creation and sign in as its original creator."),file,details("Recovery-only options",limited.wrap));return box;}
-  function teamVotePanel(){const box=element("div");if(!c.teamVote)return box;
+  function teamVotePanel(){
+    const box=element("div");if(!c.teamVote)return box;
     if(!signedIn()){box.append(element("p","Sign in above with your own Internet Identity to open the creator’s proposal file and review your vote."));return box;}
     const file=document.createElement("input");file.type="file";file.accept="application/json,.json";file.name="creation-team-receipt";
     file.setAttribute("aria-label","Import creator receipt for a manager vote");
-    file.addEventListener("change",act(async()=>{if(!file.files?.length)return;if(file.files[0].size>524288)throw Error("Receipt exceeds its size bound.");voteResult=undefined;await c.teamVote.import(await file.files[0].text());}));
-    box.append(element("p","Open the proposal file from the creator, select your manager neuron and review the vote with your own Internet Identity."),file);
-    if(c.teamVote.imported){
-      const manager=field("Your existing manager neuron ID","creation-team-manager",teamManagerId);
-      manager.input.addEventListener("input",()=>{teamManagerId=manager.input.value;});
-      box.append(element("p","Proposal file loaded.","status"),manager.wrap,button("Review exact creation Yes vote",()=>c.teamVote.prepare(parseNeuronId(teamManagerId))));
+    file.addEventListener("change",act(async()=>{
+      if(!file.files?.length)return;
+      if(file.files[0].size>524288)throw Error("Receipt exceeds its size bound.");
+      voteResult=undefined;teamManagerId="";await c.teamVote.import(await file.files[0].text());
+    }));
+    box.append(element("p","Open the file from the creator to check the proposal and find your manager neurons."),file);
+    const review=c.teamVote.review,pending=c.teamVote.prepared;
+    if(review){
+      const operation=review.kind==="Registration"?"Register":"Refresh voting power for";
+      const proposer=review.proposerName?`${review.proposerName} (${review.proposer})`:`neuron ${review.proposer}`;
+      const status={1:"Open",2:"Rejected",3:"Adopted",4:"Executed",5:"Failed"}[review.status]??"Unknown status";
+      box.append(element("p",`${operation} ${review.name??"neuron"} (${review.target}). Proposal ${review.id} by ${proposer}. ${status}.`));
+      if(review.kind==="Registration")box.append(element("p","Registration is decided by eligible NNS voters."));
+      else if(review.tally)box.append(element("p",`Approval requires a majority of the proposal’s ${review.tally.total} manager ballots. Yes votes recorded: ${review.tally.yes}.`));
+      const choices=review.choices.filter(choice=>choice.status==="Can vote");
+      const display=choice=>choice.name?`${choice.name} (${choice.manager})`:String(choice.manager);
+      const unavailable=review.choices.filter(choice=>choice.status!=="Can vote");
+      if(!review.choices.length)box.append(element("p","This Internet Identity is not currently listed as controller or hotkey on any manager neuron in this creation."));
+      for(const choice of unavailable)box.append(element("p",`${display(choice)} · ${choice.status}`));
+      if(choices.length===1){
+        box.append(element("p",`Vote using ${display(choices[0])}`),
+          button("Review exact creation Yes vote",()=>c.teamVote.prepare(choices[0].manager)));
+      }else if(choices.length>1){
+        const label=element("label","Manager neuron for this vote"),select=document.createElement("select");
+        select.name="creation-team-manager";
+        const empty=element("option","Choose a manager neuron");empty.value="";select.append(empty);
+        for(const choice of choices){const option=element("option",display(choice));option.value=String(choice.manager);select.append(option);}
+        select.value=teamManagerId;
+        const next=button("Review exact creation Yes vote",()=>c.teamVote.prepare(parseNeuronId(select.value)));
+        next.disabled=!select.value;
+        select.addEventListener("change",()=>{teamManagerId=select.value;next.disabled=!select.value;});
+        label.append(select);box.append(label,next);
+      }
     }
     if(voteResult)box.append(element("p",`Your Yes vote on proposal ${voteResult} was accepted by Governance.`,"status"));
-    const pending=c.teamVote.prepared;if(pending){const approve=field(" I reviewed this exact manager Yes vote","creation-team-consent",false,"checkbox");box.append(element("p",`${pending.kind==="Registration"?"Register":"Refresh voting power for"} ${pending.name??"neuron"} (${pending.target}). Your Yes vote uses manager ${pending.manager} on proposal ${pending.id}.`),details("Exact vote request",element("pre",exactValue(pending.request))),approve.wrap,button("Sign exact manager creation vote",async()=>{voteResult=await c.teamVote.submit({confirmed:approve.input.checked});}));}
+    if(pending){
+      const approve=field(" I reviewed this exact manager Yes vote","creation-team-consent",false,"checkbox");
+      box.append(element("p",`Your Yes vote on proposal ${pending.id} will be cast by manager ${pending.manager}.`),
+        details("Exact vote request",element("pre",exactValue(pending.request))),approve.wrap,
+        button("Sign exact manager creation vote",async()=>{voteResult=await c.teamVote.submit({confirmed:approve.input.checked});}));
+    }
     return box;
   }
   function planForm(){const form=document.createElement("form"),profile=document.createElement("select");profile.name="creation-profile";
@@ -95,7 +129,7 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
         element("p","A recoverable test intentionally falls outside the Standard and retains recovery authority."));
       return form;
     }
-    form.append(element("p",production?"Production requires 5–15 public known managers, a two-year lock, public registration, and independent manager approval.":"The test intentionally remains outside the Standard. Once you start dissolution, withdrawing the stake takes seven days."));
+    form.append(element("p",production?"Production requires 5–15 distinct public known manager neurons, a two-year lock, public registration, and approval of the rehearsal by a majority of manager neurons.":"The test intentionally remains outside the Standard. Once you start dissolution, withdrawing the stake takes seven days."));
     if(!signedIn()){form.append(element("p","Sign in with Internet Identity to find your manager neurons."));return form;}
     const known=discovery?.managers??[],choices=known.map(m=>[m.id,`${m.name} · ${m.id}`]);
     if(!discovery)form.append(element("p","Looking for your eligible managers…","status"));
@@ -410,6 +444,15 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
         const defaultName=new Map([["2947465672511369","Alpha vote"],["18363645821499695760","Omega vote"],["18422777432977120264","Omega reject"]]).get(String(following));
         box.append(element("p",`Name: ${p.metadata[0]?.name}`),element("p",`Committed topics: ${topics.map(f=>`${TOPIC_LABELS.get(f.topic)} (${f.followees.map(id=>managerNames[p.managers.indexOf(id)]??id).join(", ")})`).join("; ")}. Default: ${defaultName}.`));
       }
+      if(!test&&o.governanceCosts){
+        const registrationFee=o.governanceCosts.reject_cost_e8s;
+        box.append(element("p","Before funding, confirm an authorised registration proposer with at least six months of remaining dissolve delay and enough available stake for the registration fee. The fee is charged to that neuron on submission and returned if the proposal is adopted."));
+        const managers=o.preflight?.managers.filter(m=>m.role!=="No authority")??[];
+        for(const {full,scalar} of managers){
+          const reviewed=proposalEligibility(full,scalar,p.owner.toText(),registrationFee);
+          box.append(element("p",`${scalar.known_neuron_data?.[0]?.name??full.id[0].id}: ${reviewed.reason??"Meets the observed registration proposer checks. Confirm the operator’s approval before spending."}`));
+        }
+      }
       if(cost){
         const setupSpend=cost.total-p.stake_e8s, withdrawal=r.plan.return_account;
         box.append(element("p",`${formatE8s(cost.total+cost.fee)} ICP estimated wallet debit`,"creation-total"),
@@ -557,17 +600,19 @@ export function createCreationView({controller,copyText=()=>{},signedIn=()=>fals
         const suggested=authorised.length===1?authorised[0]:undefined;
         const proposer=field(suggested?.name?`Proposing neuron ID · ${suggested.name}`:"Proposing neuron ID","creation-proposer",productionProposer||suggested?.id||"");
         proposer.input.addEventListener("input",()=>productionProposer=proposer.input.value);
-        box.append(element("p",registering?"Submit the reviewed name and metadata to NNS Governance. The proposing neuron must be eligible and cover the current rejection fee.":"Propose a voting-power refresh. A majority of the selected managers must approve it before you can finalise."),
+        box.append(element("p",registering?"Submit the reviewed name and metadata to NNS Governance. The proposing neuron must have at least six months of remaining dissolve delay and cover the current rejection fee.":"Propose a voting-power refresh. A majority of the selected managers must approve it before you can finalise."),
           proposer.wrap,primary(registering?"Review registration proposal":"Review voting-power rehearsal",()=>c.prepareNnsProposal(registering?"Registration":"Rehearsal",parseNeuronId(proposer.input.value))));
         if(registering)box.append(details("Use an external proposer",(()=>{
           const steps=element("div");
-          steps.append(button("Export registration proposal",async()=>download(await c.exportRegistration(),`register-neuron-${r.neuron_id}.json`)),
+          steps.append(element("p","The external proposer must verify their controller or hotkey authority, at least six months of remaining dissolve delay, and sufficient available stake for the current registration fee."),
+            button("Export registration proposal",async()=>download(await c.exportRegistration(),`register-neuron-${r.neuron_id}.json`)),
             button("Verify external registration",async()=>{await c.advance({BeginRehearsal:null});await refresh();}));
           return steps;
         })()));
       }else{
         box.append(element("p",`Proposal ${proposal}. ${registering?"Registration requires adoption and execution by NNS Governance.":"The manager majority must approve and execute the voting-power refresh."}`),
-          element("p","Share the saved proposal file with participating managers. Each manager uses their own Internet Identity and reviews their own vote."));
+          element("p","Share the saved proposal file and the My creations link. Each manager signs in with their own Internet Identity and reviews their own vote."));
+        const votingLink=element("a","My creations · manager voting");votingLink.href="#/resume";box.append(votingLink);
         const observed=o.proposal?.id?.[0]?.id?.toString()===proposal?o.proposal:undefined;
         if(observed)box.append(element("p",({1:"Voting is open.",2:"The proposal was rejected.",3:"Adopted. Waiting for execution.",4:"The proposal executed.",5:"Proposal execution failed."})[observed.status]??"Governance has not returned a recognised proposal status.","status"));
         box.append(button("Check proposal status",()=>c.inspectProposal(BigInt(proposal))));

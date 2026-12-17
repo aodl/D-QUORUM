@@ -534,9 +534,9 @@ test("production still requires an observed manager role",async()=>{
 async function recordedProposalFixture(t,outcome,production=false,refusalCode=14){
  const f=await recoveryFixture(t,'pending',production?productionInput:input),s=f.bootstrapState,p=f.controller.plan,govId=Principal.fromText('rrkah-fqaaa-aaaaa-aaaaq-cai');
  s.pending=[];s.neuron_id=[600n];s.public_visibility_confirmed=true;s.phase=production?{AwaitingRegistration:null}:{RecoverableTestReady:null};f.controller.receipt.neuron_id='600';
- const manager={id:[{id:11n}],controller:[owner],hot_keys:[],visibility:[2],followees:[],cached_neuron_stake_e8s:10000000000n,neuron_fees_e8s:0n,dissolve_state:[{DissolveDelaySeconds:63115200n}],deciding_voting_power:[500n]};
+ const manager={id:[{id:11n}],controller:[owner],hot_keys:[],visibility:[2],followees:[],cached_neuron_stake_e8s:10000000000n,neuron_fees_e8s:0n,dissolve_state:[{DissolveDelaySeconds:63115200n}],deciding_voting_power:[500n],aging_since_timestamp_seconds:[0n]};
  const neuron={...manager,id:[{id:600n}],controller:[f.c],account:stakingSubaccount(f.c,p.nonce),followees:p.following.map(row=>[row.topic,{followees:row.followees.map(id=>({id}))}])};
- f.gov.list_neurons=async args=>({full_neurons:args.neuron_ids.map(id=>id===600n?neuron:{...manager,id:[{id}],followees:[[4,{followees:[{id:18422777432977120264n}]}]]}),total_pages_available:[1n]});
+ f.gov.list_neurons=async args=>({full_neurons:args.neuron_ids.map(id=>id===600n?neuron:{...manager,id:[{id}],followees:[[4,{followees:[{id:18422777432977120264n}]}]]}),neuron_infos:await Promise.all(args.neuron_ids.map(async id=>[id,(await f.gov.get_neuron_info(id)).Ok])),total_pages_available:[1n]});
  const createReply=IDL.encode([IDL.Variant({Ok:IDL.Record({block_id:IDL.Nat,canister_id:IDL.Principal})})],[{Ok:{block_id:7n,canister_id:f.c}}]);
  const nnsSignature=nnsFactory({IDL})._fields.find(([name])=>name==='manage_neuron')[1],statusSignature=bootstrapFactory({IDL})._fields.find(([name])=>name==='status')[1];
  let calls=0,lastTarget;const returned=outcome==='refused'||outcome==='ambiguous'?{command:[{Error:{error_type:outcome==='refused'?refusalCode:12,error_message:'recorded typed Governance outcome'}}]}:{command:[{MakeProposal:{message:[],proposal_id:outcome==='missing-id'?[]:[{id:9n}]}}]};
@@ -627,12 +627,11 @@ test('production registration uses its separately reviewed global proposal fee a
 });
 test('production proposer eligibility and changed fees remain independent of creator controller authority',async t=>{
  for(const [label,change,expected]of [
-  ['short lock',f=>f.manager.dissolve_state=[{DissolveDelaySeconds:1n}],/voting eligibility/],
-  ['zero voting power',f=>f.manager.deciding_voting_power=[0n],/voting eligibility/],
-  ['absent lock',f=>f.manager.dissolve_state=[],/voting eligibility/],
-  ['dissolved timestamp',f=>f.manager.dissolve_state=[{WhenDissolvedTimestampSeconds:1n}],/voting eligibility/],
+  ['short lock',f=>f.manager.dissolve_state=[{DissolveDelaySeconds:1n}],/at least six months/],
+  ['absent lock',f=>f.manager.dissolve_state=[],/could not be verified/],
+  ['dissolved timestamp',f=>{f.manager.dissolve_state=[{WhenDissolvedTimestampSeconds:1n}];f.manager.aging_since_timestamp_seconds=[(1n<<64n)-1n];},/at least six months/],
  ])await t.test(label,async t=>{const f=await recordedProposalFixture(t,'created',true);change(f);await assert.rejects(()=>f.controller.prepareNnsProposal('Registration',11n),expected);assert.equal(f.calls(),0);});
- const f=await recordedProposalFixture(t,'created',true);await f.controller.prepareNnsProposal('Registration',11n);f.controller.export();const economics=f.gov.get_network_economics_parameters;f.gov.get_network_economics_parameters=async()=>({...await economics(),reject_cost_e8s:200000000n});
+ const f=await recordedProposalFixture(t,'created',true);f.manager.deciding_voting_power=[0n];await f.controller.prepareNnsProposal('Registration',11n);f.controller.export();f.manager.dissolve_state=[{DissolveDelaySeconds:15_778_799n}];await assert.rejects(()=>f.controller.dispatch({saved:true,confirmed:true}),/at least six months/);assert.equal(f.calls(),0);assert.equal(f.bootstrapState.external_proposal.length,0);f.manager.dissolve_state=[{DissolveDelaySeconds:15_778_800n}];const economics=f.gov.get_network_economics_parameters;f.gov.get_network_economics_parameters=async()=>({...await economics(),reject_cost_e8s:200000000n});
  await assert.rejects(()=>f.controller.dispatch({saved:true,confirmed:true}),/Proposal fee changed/);assert.equal(f.calls(),0);assert.equal(f.controller.prepared.intent.state,'Prepared');assert.equal(f.bootstrapState.external_proposal.length,0);
 });
 test('production default-account acknowledgement discloses observed and later ICP without sweeping or settling other obligations',async t=>{

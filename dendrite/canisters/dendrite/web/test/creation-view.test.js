@@ -169,13 +169,13 @@ test("correcting a setup field removes its obsolete warning and leaves other iss
   assert.equal(f.calls.length,0);
  }finally{f.close();}
 });
-test("an independent manager keeps the entered neuron ID through a rerender",async()=>{
+test("an independent manager keeps the selected neuron ID through a rerender",async()=>{
  const votes=[];
- const f=mount({planless:true,teamVote:{imported:true,prepare:async id=>votes.push(id)}});
+ const f=mount({planless:true,teamVote:{review:{kind:"Registration",name:"Example",target:"600",proposer:11n,id:9n,status:1,choices:[{manager:11n,name:"First",status:"Can vote"},{manager:9007199254740993n,name:"Second",status:"Can vote"}]},prepare:async id=>votes.push(id)}});
  try{
   const manager=find(f.root,"creation-team-manager");
   manager.value="9007199254740993";
-  await manager.emit("input");
+  await manager.emit("change");
   f.view.render(f.root);
   assert.equal(find(f.root,"creation-team-manager").value,"9007199254740993");
   await button(f.root,"Review exact creation Yes vote").click();

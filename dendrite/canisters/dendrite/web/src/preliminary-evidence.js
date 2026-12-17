@@ -93,7 +93,7 @@ function normalizeKnownData(value, id, _interpretCommittedTopics) {
   };
 }
 
-function normalizeDissolution(state, observedAt, age) {
+export function normalizeDissolution(state, observedAt, age) {
   const keys = Object.keys(state ?? {});
   if (keys.length !== 1) return {};
   const maximum = (1n << 64n) - 1n;

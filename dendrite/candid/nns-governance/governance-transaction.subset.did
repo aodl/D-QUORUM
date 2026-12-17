@@ -119,6 +119,7 @@ type FullNeuron = record {
   cached_neuron_stake_e8s : nat64; neuron_fees_e8s : nat64;
   known_neuron_data : opt KnownNeuronData; visibility : opt int32;
   account : blob; not_for_profit : bool; dissolve_state : opt DissolveState;
+  aging_since_timestamp_seconds : opt nat64;
   followees : vec record { int32; record { followees : vec NeuronId } };
   potential_voting_power : opt nat64; deciding_voting_power : opt nat64;
   voting_power_refreshed_timestamp_seconds : opt nat64
