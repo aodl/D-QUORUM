@@ -5,6 +5,8 @@ import {readFile} from 'node:fs/promises';
 import {isPreInputRedraw} from './click-errors.mjs';
 import {advanceCreationBrowserClocks,installCreationClockBeforeResume,installCreationPageClock} from './creation-virtual-clock.mjs';
 
+const authenticationControl=click=>({asElement:()=>({click}),dispose:async()=>{}});
+
 test('actual browser click opens the creation disclosure before activating its consent control',async()=>{
  const source=await readFile(new URL('./team-management.mjs',import.meta.url),'utf8');
  const start=source.indexOf('async function click('),end=source.indexOf('\nasync function waitSignal',start);assert.ok(start>=0&&end>start);
@@ -22,12 +24,37 @@ test('actual capability driver observes normal popup closure without repeating a
  for(const message of ['Protocol error (Runtime.callFunctionOn): Target closed','unclassified browser failure']){
   let closed=false,published=false,closing=false,attempts=0,completed=0;
   const popup={isClosed:()=>closed,evaluate:async()=>{if(message.includes('Target closed'))closing=true;throw Error(message);}};
-  const page={on(_,listener){this.opened=listener;},off(){},waitForFunction:async()=>{},bringToFront:async()=>{},evaluate:async()=>({ready:published,principal:'public-P'})};
+  const page={on(_,listener){this.opened=listener;},off(){},waitForFunction:async()=>authenticationControl(async()=>{attempts++;page.opened(popup);}),bringToFront:async()=>{},evaluate:async()=>({ready:published,principal:'public-P'})};
   const keys={begin:async()=>({generation:1}),finish:async(_,value)=>{assert.equal(value.principal,'public-P');completed++;},isActive:()=>completed===0,abort:async()=>{}};
-  const authenticate=vm.runInNewContext(`(${source.slice(start,end)})`,{passkeys:keys,click:async()=>{attempts++;page.opened(popup);return true;},pause:async()=>{if(closing){closed=true;published=true;}},console:{error(){}},directory:'public-evidence'});
+  const authenticate=vm.runInNewContext(`(${source.slice(start,end)})`,{passkeys:keys,pause:async()=>{if(closing){closed=true;published=true;}},console:{error(){}},directory:'public-evidence'});
   const call=()=>authenticate(page,{label:'participant0',index:0,principal:'public-P'},'Governance',{profile:'Governance',probe:true});
   if(message.includes('Target closed')){await call();assert.equal(completed,1);}else{await assert.rejects(call,error=>error.message===message);assert.equal(completed,0);}
   assert.equal(attempts,1,'no authentication restart or replacement identity');
+ }
+});
+
+test('capability authentication reacquires a control only before mouse input',async()=>{
+ const source=await readFile(new URL('./team-management.mjs',import.meta.url),'utf8');
+ const start=source.indexOf('async function reauthenticatePage('),end=source.indexOf('\ntry{',start);
+ for(const known of [true,false]){
+  let observed=0,opened=0;
+  const popup={isClosed:()=>true},page={
+   on(_,fn){this.opened=fn;},off(){},bringToFront:async()=>{},
+   evaluate:async()=>({ready:true,principal:'public-p'}),
+   waitForFunction:async()=>{observed++;return authenticationControl(async()=>{
+    if(observed===1){
+     const error=Error(known?'Node is detached from document':'uncertain mouse input');
+     if(known)error.stack+=' assertConnectedElement';
+     throw error;
+    }
+    opened++;page.opened(popup);
+   });}
+  };
+  const keys={begin:async()=>({generation:1}),finish:async()=>{},abort:async()=>{},isActive:()=>true};
+  const authenticate=vm.runInNewContext(`(${source.slice(start,end)})`,{passkeys:keys,isPreInputRedraw});
+  const run=()=>authenticate(page,{label:'participant0',principal:'public-p'},'Continue',{probe:true});
+  if(known){await run();assert.equal(observed,2);assert.equal(opened,1);}
+  else{await assert.rejects(run,/uncertain mouse input/);assert.equal(observed,1);assert.equal(opened,0);}
  }
 });
 
@@ -37,8 +64,8 @@ test('actual capability driver reads validated status after the creation UI rere
  const root={textContent:'ManageBootstrap: active, short-lived, memory only.',getAttribute:()=> 'false',querySelector:()=>null};
  const document={body:{innerText:'Dendrite principal: public-p'},querySelector:()=>root};
  const popup={isClosed:()=>true};
- const page={on(_,fn){this.opened=fn;},off(){},waitForFunction:async()=>{},bringToFront:async()=>{},evaluate:async(fn,arg)=>vm.runInNewContext(`(${fn})(${JSON.stringify(arg)})`,{document})};
- const authenticate=vm.runInNewContext(`(${source.slice(start,end)})`,{passkeys:{begin:async()=>({generation:1}),finish:async(_,v)=>{assert.equal(v.principal,'public-p');completed++;},isActive:()=>completed===0,abort:async()=>{}},click:async()=>{page.opened(popup);return true;},pause:async()=>assert.fail('validated active status should complete immediately'),console:{error(){}}});
+ const page={on(_,fn){this.opened=fn;},off(){},waitForFunction:async()=>authenticationControl(async()=>page.opened(popup)),bringToFront:async()=>{},evaluate:async(fn,arg)=>vm.runInNewContext(`(${fn})(${JSON.stringify(arg)})`,{document})};
+ const authenticate=vm.runInNewContext(`(${source.slice(start,end)})`,{passkeys:{begin:async()=>({generation:1}),finish:async(_,v)=>{assert.equal(v.principal,'public-p');completed++;},isActive:()=>completed===0,abort:async()=>{}},pause:async()=>assert.fail('validated active status should complete immediately'),console:{error(){}}});
  await authenticate(page,{label:'participant0',principal:'public-p'},'Consent to controller management capability',{profile:'ManageBootstrap'});assert.equal(completed,1);
 });
 
@@ -150,8 +177,8 @@ test('actual renewal selects the remembered identity when visible Continue is di
  const start=source.indexOf('async function reauthenticatePage('),end=source.indexOf('\ntry{',start);
  let selected=false,completed=0,begins=0;const actions=[];
  const popup={isClosed:()=>selected,evaluate:async()=>({labels:['Synthetic manager 3','Continue'],headings:['Internet Identity']})};
- const page={on(_,fn){this.opened=fn;},off(){},waitForFunction:async()=>{},bringToFront:async()=>{},evaluate:async()=>({ready:selected,principal:'same-P'})};
- const authenticate=vm.runInNewContext(`(${source.slice(start,end)})`,{passkeys:{begin:async()=>{begins++;return {generation:3};},finish:async(_,v)=>{assert.equal(v.principal,'same-P');completed++;},isActive:()=>completed===0,abort:async()=>{}},click:async(target,label)=>{actions.push(label);if(target===page){page.opened(popup);return true;}if(label==='Continue')return false;if(label==='Synthetic manager 3'){selected=true;return true;}throw Error('unexpected action');},pause:async()=>{},console:{error(){}}});
+ const page={on(_,fn){this.opened=fn;},off(){},waitForFunction:async()=>authenticationControl(async()=>{actions.push('Sign in with Internet Identity');page.opened(popup);}),bringToFront:async()=>{},evaluate:async()=>({ready:selected,principal:'same-P'})};
+ const authenticate=vm.runInNewContext(`(${source.slice(start,end)})`,{passkeys:{begin:async()=>{begins++;return {generation:3};},finish:async(_,v)=>{assert.equal(v.principal,'same-P');completed++;},isActive:()=>completed===0,abort:async()=>{}},click:async(target,label)=>{assert.equal(target,popup);actions.push(label);if(label==='Continue')return false;if(label==='Synthetic manager 3'){selected=true;return true;}throw Error('unexpected action');},pause:async()=>{},console:{error(){}}});
  await authenticate(page,{label:'participant3',index:3,principal:'same-P'},'Sign in with Internet Identity');
  assert.deepEqual(actions,['Sign in with Internet Identity','Continue','Synthetic manager 3']);assert.equal(begins,1);assert.equal(completed,1);
 });
