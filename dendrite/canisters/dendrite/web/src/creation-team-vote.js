@@ -10,7 +10,7 @@ import {creationPlanDigest} from './creation-plan.js';
 import {buildDirectManagerOperation} from './transaction.js';
 import {CYCLES_LEDGER_CANISTER_ID,NNS_GOVERNANCE_CANISTER_ID} from './auth.js';
 const eq=(a,b)=>bytesHex(a??[])===bytesHex(b??[]);
-const list=(ids)=>({neuron_ids:ids,include_neurons_readable_by_caller:false,include_empty_neurons_readable_by_caller:[false],include_public_neurons_in_full_neurons:[true],page_number:[0n],page_size:[BigInt(ids.length)],neuron_subaccounts:[]});
+const list=ids=>({neuron_ids:ids,include_neurons_readable_by_caller:false,include_empty_neurons_readable_by_caller:[false],include_public_neurons_in_full_neurons:[true],page_number:[0n],page_size:[BigInt(ids.length)],neuron_subaccounts:[]});
 // This object has no provisioning actor, owner credential, bootstrap mutation,
 // transfer, proposal-creation or ordinary-management preflight override.
 export function createCreationTeamVote({bindings,getSession,getNnsActor,readSystem,currentManifest,getGeneration,ensureActive}){
@@ -59,10 +59,18 @@ export function createCreationTeamVote({bindings,getSession,getNnsActor,readSyst
    const status=!ballot?"No ballot for this proposal":ballot.vote!==0?"Already voted":proposal.status!==1?"Voting closed":"Can vote";
    choices.push({manager,name:neuron.known_neuron_data?.[0]?.name,status});
   }
+  // Batch neuron reads can omit known names. The individual observation supplies
+  // labels only and never substitutes for authority or an actual proposal ballot.
+  const names=await Promise.allSettled([reservation.proposer,...choices.map(choice=>choice.manager)]
+   .map(async id=>{
+    const {Ok:info}=await actor.get_neuron_info(id);
+    if(info?.id?.[0]?.id===id)return info.known_neuron_data?.[0]?.name;
+   }));
   check();
   const display={id,principal,target:r.neuron_id,name:p.metadata[0]?.name,kind:intent.kind,
-   proposer:reservation.proposer,proposerName:byId.get(reservation.proposer)?.known_neuron_data?.[0]?.name,
-   status:proposal.status,tally:proposal.latest_tally?.[0],choices};
+   proposer:reservation.proposer,proposerName:names[0].value,
+   status:proposal.status,tally:proposal.latest_tally?.[0],
+   choices:choices.map((choice,index)=>({...choice,name:names[index+1].value??choice.name}))};
   return {actor,check,display};
  }
  function exactVote(display,manager){
